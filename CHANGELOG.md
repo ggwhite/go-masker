@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [zapfield/v0.2.0、ginmasker/v0.2.0] - 2026-12-26
+
+兩者都改用 core v3.5.0。
+
+- **zapfield** — `Rule` 改為 `masker.KeyRule` 的 alias；`MaskerType` 不存在時全遮，原本會輸出原值
+- **ginmasker** — body 遮罩改用 `MaskJSON`：未命中的數字保留原本寫法，大整數不再失真，`1e400` 不再讓整個 body 變成 `<non-json>`
+
 ## [3.5.0] - 2026-12-26
 
 ### Features

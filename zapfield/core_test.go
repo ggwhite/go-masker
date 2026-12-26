@@ -205,3 +205,14 @@ func TestWrapCore_RuleWithContextFieldIntercepted(t *testing.T) {
 		t.Errorf("With 帶入的 context field 應依 Rule 套用 TypeMobile，got %q", got)
 	}
 }
+
+// TestWrapCore_UnknownMaskerTypeMasksAll：型別打錯時全遮，不輸出原值。
+func TestWrapCore_UnknownMaskerTypeMasksAll(t *testing.T) {
+	logger, logs := newObservedLogger(InterceptRules{
+		Rules: []Rule{{Keywords: []string{"phone"}, MaskerType: "no-such-type"}},
+	})
+	logger.Info("login", zap.String("phone", "0987654321"))
+	if got := fieldByKey(t, logs.All()[0], "phone").String; got != "**********" {
+		t.Errorf("phone = %q, want 10 stars", got)
+	}
+}

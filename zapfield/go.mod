@@ -3,7 +3,7 @@ module github.com/ggwhite/go-masker/zapfield
 go 1.22
 
 require (
-	github.com/ggwhite/go-masker/v3 v3.1.0
+	github.com/ggwhite/go-masker/v3 v3.5.0
 	go.uber.org/zap v1.28.0
 )
 

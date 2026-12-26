@@ -252,11 +252,7 @@ type InterceptRules struct {
     Rules    []Rule            // checked after Keywords/Patterns; first match wins
 }
 
-type Rule struct {
-    Keywords   []string
-    Patterns   []*regexp.Regexp
-    MaskerType masker.MaskerType // zero value means TypeAll
-}
+type Rule = masker.KeyRule // see Key rules; an unknown MaskerType masks every character
 ```
 
 Key-name matching guesses which fields are sensitive, so it has false positives and false negatives. Use it as a fallback when business code cannot change; prefer `Sensitive[T]` or the explicit field helpers.

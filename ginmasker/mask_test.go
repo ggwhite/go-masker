@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"reflect"
 	"testing"
 
 	masker "github.com/ggwhite/go-masker/v3"
@@ -39,22 +38,14 @@ func TestMaskJSONBodyInvalid(t *testing.T) {
 	}
 }
 
-func TestWalkAndMaskArray(t *testing.T) {
-	var node any
-	_ = json.Unmarshal([]byte(`[{"password":"a"},{"name":"bob"}]`), &node)
-	out := walkAndMask(node, []string{"password"}, "*")
-	arr := out.([]any)
-	first := arr[0].(map[string]any)
-	if first["password"] != "*" {
-		t.Errorf("password = %v, want 1 star", first["password"])
-	}
-	second := arr[1].(map[string]any)
-	if second["name"] != "bob" {
-		t.Errorf("name = %v, want bob (not matched)", second["name"])
+func TestMaskJSONBodyArray(t *testing.T) {
+	got, ok := maskJSONBody([]byte(`[{"password":"a"},{"name":"bob"}]`), []string{"password"}, "*")
+	if want := `[{"password":"*"},{"name":"bob"}]`; !ok || got != want {
+		t.Errorf("got %s, %v, want %s", got, ok, want)
 	}
 }
 
-func TestKeyMatches(t *testing.T) {
+func TestMaskJSONBodyKeyMatching(t *testing.T) {
 	cases := []struct {
 		key      string
 		keywords []string
@@ -66,9 +57,17 @@ func TestKeyMatches(t *testing.T) {
 		{"anything", nil, false},
 	}
 	for _, c := range cases {
-		if got := keyMatches(c.key, c.keywords); got != c.want {
-			t.Errorf("keyMatches(%q, %v) = %v, want %v", c.key, c.keywords, got, c.want)
+		got, _ := maskJSONBody([]byte(`{"`+c.key+`":"v"}`), c.keywords, "*")
+		if masked := got == `{"`+c.key+`":"*"}`; masked != c.want {
+			t.Errorf("key %q with %v: got %s, want masked = %v", c.key, c.keywords, got, c.want)
 		}
+	}
+}
+
+func TestMaskJSONBodyKeepsNumbers(t *testing.T) {
+	in := `{"amount":1.0,"id":12345678901234567890}`
+	if got, ok := maskJSONBody([]byte(in), []string{"password"}, "*"); !ok || got != in {
+		t.Errorf("got %s, %v, want %s", got, ok, in)
 	}
 }
 
@@ -91,11 +90,10 @@ func TestMaskStringCustomChar(t *testing.T) {
 	}
 }
 
-func TestMaskValueNonString(t *testing.T) {
-	cases := []any{float64(42), true, map[string]any{"a": 1}, []any{1, 2}}
-	for _, v := range cases {
-		if got := maskValue(v, "*"); got != "****" {
-			t.Errorf("maskValue(%v) = %v, want **** (fixed redaction)", v, got)
+func TestMaskJSONBodyNonString(t *testing.T) {
+	for _, v := range []string{`42`, `true`, `{"a":1}`, `[1,2]`} {
+		if got, _ := maskJSONBody([]byte(`{"k":`+v+`}`), []string{"k"}, "*"); got != `{"k":"****"}` {
+			t.Errorf("value %s = %s, want fixed redaction", v, got)
 		}
 	}
 }
@@ -142,11 +140,8 @@ func TestMaskedHeadersNilSafe(t *testing.T) {
 	}
 }
 
-func TestWalkAndMaskScalarRoot(t *testing.T) {
-	var node any
-	_ = json.Unmarshal([]byte(`"plain"`), &node)
-	out := walkAndMask(node, []string{"password"}, "*")
-	if !reflect.DeepEqual(out, "plain") {
-		t.Errorf("scalar root = %v, want plain unchanged", out)
+func TestMaskJSONBodyScalarRoot(t *testing.T) {
+	if got, ok := maskJSONBody([]byte(`"plain"`), []string{"password"}, "*"); !ok || got != `"plain"` {
+		t.Errorf("scalar root = %s, %v, want unchanged", got, ok)
 	}
 }

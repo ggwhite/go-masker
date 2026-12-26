@@ -9,19 +9,8 @@ import (
 )
 
 // Rule 定義一條攔截規則：以 Keywords／Patterns 比對 field key，命中時套用 MaskerType
-// 指定的遮罩型別。讓不同欄位能用最合適的遮罩（如 phone 用 TypeMobile 保留前後碼），
-// 而非一律全遮罩。
-//
-// MaskerType 為 zero value（空字串）時退化為 TypeAll（全遮罩），維持與舊版相同行為。
-type Rule struct {
-	// Keywords 對 field key 做 case-insensitive 子字串比對（strings.Contains）。
-	Keywords []string
-	// Patterns 對 field key 做 regex 比對；需於建立 Rule 時自行編譯，
-	// 以保證 WrapCore 不需回傳 error。
-	Patterns []*regexp.Regexp
-	// MaskerType 指定命中時套用的遮罩型別；zero value 視為 masker.TypeAll。
-	MaskerType masker.MaskerType
-}
+// 指定的遮罩型別；MaskerType 為空值時全遮，不存在的型別也全遮。
+type Rule = masker.KeyRule
 
 // InterceptRules 定義 WrapCore 攔截時的 field key 比對規則。
 //
@@ -50,48 +39,10 @@ type InterceptRules struct {
 	Rules []Rule
 }
 
-// maskerFor 回傳 key 應套用的遮罩型別與是否命中。
-// 先比對頂層 Keywords/Patterns（命中即 TypeAll，維持既有行為），
-// 再依序比對 Rules，回傳首條命中規則的 MaskerType（zero value 視為 TypeAll）。
-// 全部未命中時回傳 false，退化為「不攔截、原樣放行」，此為最安全且不 panic 的預設行為。
-func (r InterceptRules) maskerFor(key string) (masker.MaskerType, bool) {
-	if matchKey(key, r.Keywords, r.Patterns) {
-		return masker.TypeAll, true
-	}
-	for _, rule := range r.Rules {
-		if matchKey(key, rule.Keywords, rule.Patterns) {
-			t := rule.MaskerType
-			if t == "" {
-				t = masker.TypeAll
-			}
-			return t, true
-		}
-	}
-	return "", false
-}
-
-// matchKey 回報 key 是否命中任一 keyword（小寫子字串）或 pattern（regex）。
-func matchKey(key string, keywords []string, patterns []*regexp.Regexp) bool {
-	if len(keywords) > 0 {
-		lower := strings.ToLower(key)
-		for _, kw := range keywords {
-			if strings.Contains(lower, kw) {
-				return true
-			}
-		}
-	}
-	for _, p := range patterns {
-		if p != nil && p.MatchString(key) {
-			return true
-		}
-	}
-	return false
-}
-
 // maskingCore 包裝既有 zapcore.Core，在寫出前依 rules 攔截並遮罩 string field。
 type maskingCore struct {
 	zapcore.Core
-	rules InterceptRules
+	rules []Rule
 }
 
 // WrapCore 以 rules 包裝既有 zapcore.Core，於 log 寫出前對「key 命中規則」的
@@ -120,24 +71,15 @@ type maskingCore struct {
 //	    },
 //	})
 func WrapCore(core zapcore.Core, rules InterceptRules) zapcore.Core {
-	rules.Keywords = lowerKeywords(rules.Keywords)
-	if len(rules.Rules) > 0 {
-		normalizedRules := make([]Rule, len(rules.Rules))
-		for i, rule := range rules.Rules {
-			rule.Keywords = lowerKeywords(rule.Keywords)
-			normalizedRules[i] = rule
-		}
-		rules.Rules = normalizedRules
+	all := append([]Rule{{Keywords: rules.Keywords, Patterns: rules.Patterns}}, rules.Rules...)
+	for i := range all {
+		all[i].Keywords = lowerKeywords(all[i].Keywords)
 	}
-	return &maskingCore{Core: core, rules: rules}
+	return &maskingCore{Core: core, rules: all}
 }
 
-// lowerKeywords 回傳一份全小寫化的 keywords copy；輸入為空時原樣回傳，
-// 避免就地改寫呼叫端傳入的 slice。
+// lowerKeywords 回傳全小寫的複本：寫 log 時不必再轉換，也不受呼叫端之後修改 slice 影響。
 func lowerKeywords(in []string) []string {
-	if len(in) == 0 {
-		return in
-	}
 	out := make([]string, len(in))
 	for i, kw := range in {
 		out[i] = strings.ToLower(kw)
@@ -173,11 +115,8 @@ func (c *maskingCore) interceptFields(fields []zapcore.Field) []zapcore.Field {
 	out := make([]zapcore.Field, len(fields))
 	copy(out, fields)
 	for i := range out {
-		if out[i].Type != zapcore.StringType {
-			continue
-		}
-		if t, ok := c.rules.maskerFor(out[i].Key); ok {
-			out[i].String = masker.Mask(t, out[i].String)
+		if out[i].Type == zapcore.StringType {
+			out[i].String, _ = masker.DefaultMaskerMarshaler.MaskKey(out[i].Key, out[i].String, c.rules...)
 		}
 	}
 	return out
