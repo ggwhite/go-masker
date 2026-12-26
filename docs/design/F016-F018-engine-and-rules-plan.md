@@ -40,9 +40,9 @@
 
 ### Task 3: key 規則（F018 core）
 
-**Produces:** `KeyRule`、`MaskMap`、`MaskJSON`
+**Produces:** `KeyRule`、`MaskKey(key, value string, rules ...KeyRule) (string, bool)`（zapfield 一次只遮一個欄位，需要它）、`MaskMap`、`MaskJSON`
 
-- [ ] 測試：spec F018 各條；另加 key 大小寫、`Keywords` 本身大寫、空 keyword 不命中、巢狀 slice、輸入不變、JSON 錯誤訊息不含內容、大整數保留
+- [ ] 測試：spec F018 各條；另加 key 大小寫、`Keywords` 本身大寫、空 keyword 命中所有 key（沿用兩個 sub-module 現況，寧可多遮）、循環的 map 不會無限遞迴、巢狀 slice、輸入不變、JSON 錯誤訊息不含內容、大整數保留
 - [ ] 實作、文件、Commit
 
 ### Task 4: sub-module（獨立 branch，等 core 發版）
