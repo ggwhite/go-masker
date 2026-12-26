@@ -19,7 +19,7 @@ var (
 // 透過 driver.DefaultParameterConverter 把 raw 轉成合法的 driver.Value（如 int→int64），
 // 若 T 為 driver 無法處理的型別則回傳 error。
 func (s Sensitive[T]) Value() (driver.Value, error) {
-	return driver.DefaultParameterConverter.ConvertValue(s.raw)
+	return driver.DefaultParameterConverter.ConvertValue(s.Reveal())
 }
 
 // Scan 實作 database/sql.Scanner，把 DB 欄位值寫進原值並用既有 mask 重算遮罩值。
@@ -27,25 +27,15 @@ func (s Sensitive[T]) Value() (driver.Value, error) {
 // 與 UnmarshalJSON 不同，Scan 容忍未綁定 mask 的 receiver（ORM 常以 zero value struct 接收查詢結果）：
 // 未綁定時仍安全儲存原值，masked 維持空字串而非洩漏原值；綁定後（建構子預填）則重算遮罩值。
 func (s *Sensitive[T]) Scan(src any) error {
-	if src == nil {
-		var zero T
-		s.raw = zero
-		s.masked = s.maskRaw()
-		return nil
+	var raw T
+	if src != nil {
+		raw = s.Reveal()
+		if err := convertAssign(&raw, src); err != nil {
+			return err
+		}
 	}
-	if err := convertAssign(&s.raw, src); err != nil {
-		return err
-	}
-	s.masked = s.maskRaw()
+	s.setRaw(raw)
 	return nil
-}
-
-// maskRaw 用綁定的 mask 算遮罩值；mask 為 nil 時回傳空字串（安全預設，絕不回傳原值）。
-func (s *Sensitive[T]) maskRaw() string {
-	if s.mask == nil {
-		return ""
-	}
-	return s.mask(s.raw)
 }
 
 // convertAssign 把 DB 驅動回傳的 src（int64/float64/bool/[]byte/string/time.Time 等）轉進 *dst。
@@ -80,7 +70,7 @@ func convertAssign[T any](dst *T, src any) error {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		if n, ok := asInt64(src); ok {
 			if dv.OverflowInt(n) {
-				return fmt.Errorf("masker: scan value %v overflows Sensitive[%s]", src, dt)
+				return fmt.Errorf("masker: scan value overflows Sensitive[%s]", dt)
 			}
 			dv.SetInt(n)
 			return nil
@@ -88,7 +78,7 @@ func convertAssign[T any](dst *T, src any) error {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		if n, ok := asUint64(src); ok {
 			if dv.OverflowUint(n) {
-				return fmt.Errorf("masker: scan value %v overflows Sensitive[%s]", src, dt)
+				return fmt.Errorf("masker: scan value overflows Sensitive[%s]", dt)
 			}
 			dv.SetUint(n)
 			return nil
@@ -96,7 +86,7 @@ func convertAssign[T any](dst *T, src any) error {
 	case reflect.Float32, reflect.Float64:
 		if f, ok := asFloat64(src); ok {
 			if dv.OverflowFloat(f) {
-				return fmt.Errorf("masker: scan value %v overflows Sensitive[%s]", src, dt)
+				return fmt.Errorf("masker: scan value overflows Sensitive[%s]", dt)
 			}
 			dv.SetFloat(f)
 			return nil
