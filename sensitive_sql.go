@@ -1,8 +1,10 @@
 package masker
 
 import (
+	"bytes"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -39,181 +41,82 @@ func (s *Sensitive[T]) Scan(src any) error {
 }
 
 // convertAssign 把 DB 驅動回傳的 src（int64/float64/bool/[]byte/string/time.Time 等）轉進 *dst。
-// 設計仿 database/sql 的 convertAssign：先試直接賦值，再依目的型別做字串／數值轉換，
-// 涵蓋 T 為 string、整數、浮點、bool、[]byte 等常見 DB 欄位型別。
+// 先試直接賦值；型別不同時把數值與 bool 轉成文字，再以 strconv 解析成目的型別。
+// error 一律不含 src 的內容。
 func convertAssign[T any](dst *T, src any) error {
-	dv := reflect.ValueOf(dst).Elem()
-	dt := dv.Type()
-	sv := reflect.ValueOf(src)
-
-	// 同型別或可直接賦值（time.Time、bool、string、相同 named type 等）。
-	if sv.Type().AssignableTo(dt) {
+	if b, ok := src.([]byte); ok {
+		src = bytes.Clone(b) // driver 會重用這塊記憶體
+	}
+	dv, sv := reflect.ValueOf(dst).Elem(), reflect.ValueOf(src)
+	if sv.Type().AssignableTo(dv.Type()) {
 		dv.Set(sv)
 		return nil
 	}
 
-	switch dt.Kind() {
-	case reflect.String:
-		if str, ok := asString(src); ok {
-			dv.SetString(str)
-			return nil
-		}
-	case reflect.Slice:
-		if dt.Elem().Kind() == reflect.Uint8 {
-			if b, ok := asBytes(src); ok {
-				cp := make([]byte, len(b))
-				copy(cp, b)
-				dv.SetBytes(cp)
-				return nil
+	var text string
+	isBool := dv.Kind() == reflect.Bool
+	switch v := src.(type) {
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		switch {
+		case sv.CanInt() && isBool:
+			text = strconv.FormatBool(sv.Int() != 0)
+		case sv.CanInt():
+			text = strconv.FormatInt(sv.Int(), 10)
+		case sv.CanFloat() && dv.CanFloat():
+			text = strconv.FormatFloat(sv.Float(), 'g', -1, 64)
+		case sv.Kind() == reflect.Bool && (isBool || dv.CanInt() || dv.CanUint()):
+			text = "0"
+			if sv.Bool() {
+				text = "1"
 			}
+		default:
+			return errScan(dv, src)
 		}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		if n, ok := asInt64(src); ok {
-			if dv.OverflowInt(n) {
-				return fmt.Errorf("masker: scan value overflows Sensitive[%s]", dt)
-			}
-			dv.SetInt(n)
-			return nil
-		}
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		if n, ok := asUint64(src); ok {
-			if dv.OverflowUint(n) {
-				return fmt.Errorf("masker: scan value overflows Sensitive[%s]", dt)
-			}
-			dv.SetUint(n)
-			return nil
-		}
-	case reflect.Float32, reflect.Float64:
-		if f, ok := asFloat64(src); ok {
-			if dv.OverflowFloat(f) {
-				return fmt.Errorf("masker: scan value overflows Sensitive[%s]", dt)
-			}
-			dv.SetFloat(f)
-			return nil
-		}
-	case reflect.Bool:
-		if b, ok := asBool(src); ok {
-			dv.SetBool(b)
-			return nil
+		if dv.Kind() == reflect.String || isBytes(dv.Type()) {
+			return errScan(dv, src)
 		}
 	}
-	return fmt.Errorf("masker: cannot scan %T into Sensitive[%s]", src, dt)
+
+	var err error
+	switch {
+	case dv.Kind() == reflect.String:
+		dv.SetString(text)
+	case isBytes(dv.Type()):
+		dv.SetBytes([]byte(text))
+	case dv.CanInt():
+		var n int64
+		n, err = strconv.ParseInt(text, 10, dv.Type().Bits())
+		dv.SetInt(n)
+	case dv.CanUint():
+		var n uint64
+		n, err = strconv.ParseUint(text, 10, dv.Type().Bits())
+		dv.SetUint(n)
+	case dv.CanFloat():
+		var f float64
+		if f, err = strconv.ParseFloat(text, 64); err == nil && dv.OverflowFloat(f) {
+			err = strconv.ErrRange
+		}
+		dv.SetFloat(f)
+	case isBool:
+		var b bool
+		b, err = strconv.ParseBool(text)
+		dv.SetBool(b)
+	default:
+		return errScan(dv, src)
+	}
+	if errors.Is(err, strconv.ErrRange) {
+		return fmt.Errorf("masker: scan value overflows Sensitive[%s]", dv.Type())
+	}
+	if err != nil {
+		return errScan(dv, src)
+	}
+	return nil
 }
 
-// asString 把 DB 來源轉成字串，支援 string 與 []byte（多數驅動回傳 []byte）。
-func asString(src any) (string, bool) {
-	switch v := src.(type) {
-	case string:
-		return v, true
-	case []byte:
-		return string(v), true
-	}
-	return "", false
-}
-
-// asBytes 取得 DB 來源的位元組形式，供 T 為 []byte 的欄位使用。
-func asBytes(src any) ([]byte, bool) {
-	switch v := src.(type) {
-	case []byte:
-		return v, true
-	case string:
-		return []byte(v), true
-	}
-	return nil, false
-}
-
-// asInt64 把 DB 來源轉成 int64，涵蓋驅動可能回傳的整數、bool 與字串數字。
-func asInt64(src any) (int64, bool) {
-	switch v := src.(type) {
-	case int64:
-		return v, true
-	case int:
-		return int64(v), true
-	case int32:
-		return int64(v), true
-	case int16:
-		return int64(v), true
-	case int8:
-		return int64(v), true
-	case bool:
-		if v {
-			return 1, true
-		}
-		return 0, true
-	case []byte:
-		n, err := strconv.ParseInt(string(v), 10, 64)
-		return n, err == nil
-	case string:
-		n, err := strconv.ParseInt(v, 10, 64)
-		return n, err == nil
-	}
-	return 0, false
-}
-
-// asUint64 把 DB 來源轉成 uint64，負數來源視為無法轉換。
-func asUint64(src any) (uint64, bool) {
-	switch v := src.(type) {
-	case int64:
-		if v < 0 {
-			return 0, false
-		}
-		return uint64(v), true
-	case int:
-		if v < 0 {
-			return 0, false
-		}
-		return uint64(v), true
-	case bool:
-		if v {
-			return 1, true
-		}
-		return 0, true
-	case []byte:
-		n, err := strconv.ParseUint(string(v), 10, 64)
-		return n, err == nil
-	case string:
-		n, err := strconv.ParseUint(v, 10, 64)
-		return n, err == nil
-	}
-	return 0, false
-}
-
-// asFloat64 把 DB 來源轉成 float64，涵蓋浮點、整數與字串數字（如 MySQL DECIMAL 回傳 []byte）。
-func asFloat64(src any) (float64, bool) {
-	switch v := src.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case []byte:
-		f, err := strconv.ParseFloat(string(v), 64)
-		return f, err == nil
-	case string:
-		f, err := strconv.ParseFloat(v, 64)
-		return f, err == nil
-	}
-	return 0, false
-}
-
-// asBool 把 DB 來源轉成 bool，支援 bool、0/1 整數與字串（透過 strconv.ParseBool）。
-func asBool(src any) (bool, bool) {
-	switch v := src.(type) {
-	case bool:
-		return v, true
-	case int64:
-		return v != 0, true
-	case int:
-		return v != 0, true
-	case []byte:
-		b, err := strconv.ParseBool(string(v))
-		return b, err == nil
-	case string:
-		b, err := strconv.ParseBool(v)
-		return b, err == nil
-	}
-	return false, false
+func errScan(dst reflect.Value, src any) error {
+	return fmt.Errorf("masker: cannot scan %T into Sensitive[%s]", src, dst.Type())
 }

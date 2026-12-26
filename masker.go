@@ -3,8 +3,8 @@ package masker
 import (
 	"fmt"
 	"reflect"
-	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const tagName = "mask"
@@ -52,11 +52,10 @@ func WithMaskChar(c rune) Option {
 // MaskerMarshaler 管理一組 masker 並提供 Marshal 與 Struct 等遮罩操作。
 // 所有 exported 方法皆可安全並行使用。
 type MaskerMarshaler struct {
-	mu       sync.RWMutex
-	maskers  map[MaskerType]Masker
-	maskChar string
-	maxDepth int
-
+	mu         sync.Mutex // 只保護寫入；讀取直接載入 maskers 的目前版本
+	maskers    atomic.Pointer[registry]
+	maskChar   string
+	maxDepth   int
 	failClosed bool
 }
 
@@ -67,22 +66,16 @@ type MaskerMarshaler struct {
 //	m := masker.NewMaskerMarshaler()
 //	s, _ := m.Marshal(masker.TypeMobile, "0987654321") // 0987***321
 func (m *MaskerMarshaler) Marshal(t MaskerType, value string) (string, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if result, matched, err := parseGenericMask(m.maskChar, string(t), value); matched {
-		if m.failClosed && passedThrough(string(t), value, result) {
-			return m.hideAll(value), nil
-		}
-		return result, err
-	}
-	masker, ok := m.maskers[t]
-	if !ok {
-		return "", fmt.Errorf("masker %v not found", t)
-	}
-	if m.failClosed && !fits(masker, value) {
-		return m.hideAll(value), nil
-	}
-	return masker.Mask(value), nil
+	var r rule
+	_ = r.parse(t)
+	return m.mask(&r, value)
+}
+
+// AppendMask 與 Marshal 相同，但將結果附加到 dst 後回傳；出錯時回傳未改動的 dst。
+func (m *MaskerMarshaler) AppendMask(dst []byte, t MaskerType, value string) ([]byte, error) {
+	var r rule
+	_ = r.parse(t)
+	return m.appendMask(dst, &r, value)
 }
 
 // MustMarshal 與 Marshal 相同，但找不到 masker 型別時直接 panic。
@@ -104,35 +97,55 @@ func (m *MaskerMarshaler) Register(t MaskerType, masker Masker) {
 	if masker == nil {
 		panic(fmt.Sprintf("masker: Register(%q) called with a nil Masker", t))
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.maskers[t] = masker
+	m.update(func(all map[MaskerType]Masker) { all[t] = masker })
 }
 
 // Unregister 移除指定型別的 masker。
 func (m *MaskerMarshaler) Unregister(t MaskerType) {
+	m.update(func(all map[MaskerType]Masker) { delete(all, t) })
+}
+
+// update 複製目前的 masker 表、修改後整份換上，讓讀取端不需要鎖。
+func (m *MaskerMarshaler) update(change func(map[MaskerType]Masker)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.maskers, t)
+	next := map[MaskerType]Masker{}
+	for t, f := range m.all() {
+		next[t] = f.masker
+	}
+	change(next)
+	m.store(next)
+}
+
+func (m *MaskerMarshaler) store(maskers map[MaskerType]Masker) {
+	reg := make(registry, len(maskers))
+	for t, mk := range maskers {
+		reg[t] = &found{in: &reg, masker: mk}
+	}
+	m.maskers.Store(&reg)
+}
+
+// all 回傳目前的 masker 表，只能讀取。
+func (m *MaskerMarshaler) all() registry {
+	if p := m.maskers.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // Get 回傳指定型別的 masker，找不到時回傳 error。
 func (m *MaskerMarshaler) Get(t MaskerType) (Masker, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	masker, ok := m.maskers[t]
+	f, ok := m.all()[t]
 	if !ok {
 		return nil, fmt.Errorf("masker %v not found", t)
 	}
-	return masker, nil
+	return f.masker, nil
 }
 
 // List 回傳目前已註冊的所有 masker 型別。
 func (m *MaskerMarshaler) List() []MaskerType {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 	var list []MaskerType
-	for t := range m.maskers {
+	for t := range m.all() {
 		list = append(list, t)
 	}
 	return list
@@ -186,7 +199,7 @@ func NewMaskerMarshaler(opts ...Option) *MaskerMarshaler {
 		opt(m)
 	}
 	c := m.maskChar
-	m.maskers = map[MaskerType]Masker{
+	m.store(map[MaskerType]Masker{
 		TypeNone:     &NoneMasker{},
 		TypePassword: &PasswordMasker{mask: c},
 		TypeName:     &NameMasker{mask: c},
@@ -199,40 +212,9 @@ func NewMaskerMarshaler(opts ...Option) *MaskerMarshaler {
 		TypeURL:      &URLMasker{},
 		TypeAbuse:    NewAbuseMasker(c),
 		TypeAll:      &AllMasker{mask: c},
-	}
+	})
 	return m
 }
 
 // DefaultMaskerMarshaler 是預設的 MaskerMarshaler，遮罩字元為 '*'，供 package-level 便利函式使用。
 var DefaultMaskerMarshaler = NewMaskerMarshaler()
-
-func strLoop(str string, length int) string {
-	return strings.Repeat(str, length)
-}
-
-func overlay(str string, overlay string, start int, end int) string {
-	r := []rune(str)
-	l := len(r)
-
-	if l == 0 {
-		return ""
-	}
-
-	if start < 0 {
-		start = 0
-	}
-	if start > l {
-		start = l
-	}
-	if end < 0 {
-		end = 0
-	}
-	if end > l {
-		end = l
-	}
-	if start > end {
-		start, end = end, start
-	}
-
-	return string(r[:start]) + overlay + string(r[end:])
-}

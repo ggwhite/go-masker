@@ -10,9 +10,11 @@ type CreditMasker struct {
 //
 //	(&CreditMasker{mask: "*"}).Mask("4111111111111111") // returns "411111******1111"
 func (m *CreditMasker) Mask(value string) string {
-	l := len([]rune(value))
-	if l == 0 {
-		return ""
-	}
-	return overlay(value, strLoop(m.mask, 6), 6, 12)
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
+}
+
+// AppendMask 實作 AppendMasker。
+func (m *CreditMasker) AppendMask(dst []byte, value string) []byte {
+	return appendWindow(dst, m.mask, 6, value, 6, 12)
 }

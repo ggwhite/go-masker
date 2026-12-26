@@ -10,9 +10,11 @@ type IDMasker struct {
 //
 //	(&IDMasker{mask: "*"}).Mask("A123456789") // returns "A12345****"
 func (m *IDMasker) Mask(value string) string {
-	l := len([]rune(value))
-	if l == 0 {
-		return ""
-	}
-	return overlay(value, strLoop(m.mask, 4), 6, 10)
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
+}
+
+// AppendMask 實作 AppendMasker。
+func (m *IDMasker) AppendMask(dst []byte, value string) []byte {
+	return appendWindow(dst, m.mask, 4, value, 6, 10)
 }

@@ -12,20 +12,16 @@ type EmailMasker struct {
 //
 //	(&EmailMasker{mask: "*"}).Mask("ggw.chang@gmail.com") // returns "ggw****@gmail.com"
 func (m *EmailMasker) Mask(value string) string {
-	l := len([]rune(value))
-	if l == 0 {
-		return ""
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
+}
+
+// AppendMask 實作 AppendMasker。
+func (m *EmailMasker) AppendMask(dst []byte, value string) []byte {
+	account, domain, ok := strings.Cut(value, "@")
+	if !ok {
+		return appendWindow(dst, m.mask, 4, value, 3, 7)
 	}
-
-	tmp := strings.SplitN(value, "@", 2)
-	if len(tmp) == 1 {
-		return overlay(value, strLoop(m.mask, 4), 3, 7)
-	}
-
-	addr := tmp[0]
-	domain := tmp[1]
-
-	addr = overlay(addr, strLoop(m.mask, 4), 3, len(addr))
-
-	return addr + "@" + domain
+	dst = append(appendWindow(dst, m.mask, 4, account, 3, toEnd), '@')
+	return append(dst, domain...)
 }

@@ -10,5 +10,11 @@ type PasswordMasker struct {
 //
 //	(&PasswordMasker{mask: "*"}).Mask("password") // returns "**************"
 func (m *PasswordMasker) Mask(value string) string {
-	return strLoop(m.mask, 14)
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
+}
+
+// AppendMask 實作 AppendMasker。
+func (m *PasswordMasker) AppendMask(dst []byte, value string) []byte {
+	return appendRepeat(dst, m.mask, 14)
 }

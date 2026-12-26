@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
-	"strings"
+	"sync"
 )
 
 // Format 回傳 s 遮罩後的確定性字串表示，過程中不配置新的 masked struct，
@@ -31,16 +31,37 @@ func (m *MaskerMarshaler) Format(s interface{}) string {
 	if s == nil {
 		return ""
 	}
-	// 預先配置一塊緩衝，減少漸進成長造成的多次 realloc。
-	p := printer{m: m, buf: make([]byte, 0, 256)}
-	p.value(reflect.ValueOf(s), TypeStruct)
-	return string(p.buf)
+	buf := formatBuffers.Get().(*[]byte)
+	*buf = m.AppendFormat((*buf)[:0], s)
+	out := string(*buf)
+	if cap(*buf) <= 64<<10 { // 太大的緩衝不留，避免一次大輸出長期佔用記憶體
+		formatBuffers.Put(buf)
+	}
+	return out
 }
 
-// verbatim 是 printer 的「不遮罩」tag，用於沒有 mask tag 的欄位。
-const verbatim MaskerType = ""
+// formatBuffers 重複使用 Format 的暫存緩衝。
+var formatBuffers = sync.Pool{New: func() any { return new([]byte) }}
+
+// AppendFormat 將 Format(s) 的結果附加到 dst 後回傳。重複使用同一塊緩衝可省去大部分記憶體配置。
+// Example:
+//
+//	buf = m.AppendFormat(buf[:0], user)
+//	w.Write(buf)
+func (m *MaskerMarshaler) AppendFormat(dst []byte, s interface{}) []byte {
+	if s == nil {
+		return dst
+	}
+	p := printer{m: m, buf: dst}
+	p.value(reflect.ValueOf(s), &structRule)
+	return p.buf
+}
+
+// structRule 讓 Format 直接收到的值與帶 mask:"struct" 的欄位一樣處理。
+var structRule = rule{tag: TypeStruct, structural: true}
 
 // printer 把值遮罩後以確定性的 %v 風格寫進 buf，是 Format 的走訪器。
+// 各方法的 r 為 nil 時代表沒有 mask tag，照原值輸出。
 type printer struct {
 	m     *MaskerMarshaler
 	buf   []byte
@@ -63,32 +84,32 @@ func (p *printer) fields(sv reflect.Value, info *typeInfo) {
 		f := &info.fields[i]
 		fv := sv.Field(f.index)
 		if !f.exported {
-			p.value(reflect.Zero(fv.Type()), verbatim)
+			p.value(reflect.Zero(fv.Type()), nil)
 			continue
 		}
-		if f.kind == reflect.Interface && f.tag == TypeMapStruct {
+		if f.kind == reflect.Interface && f.rule != nil && f.rule.tag == TypeMapStruct {
 			p.buf = append(p.buf, "<nil>"...) // Struct 會原樣複製裡面的純量，這裡不印以免露出原值
 			continue
 		}
-		p.hide = f.checkShape && p.m.shapeError(fv, f.tag) != nil
-		p.opaque = f.kind == reflect.Interface && !structural(f.tag)
-		if !f.maskable && p.m.zeroed(f.tag) {
+		p.hide = f.checkShape && p.m.shapeError(fv, f.rule) != nil
+		p.opaque = f.kind == reflect.Interface && f.rule != nil && !f.rule.structural
+		if !f.maskable && p.m.zeroed(f.rule) {
 			fv = reflect.Zero(fv.Type())
 		}
-		p.value(fv, f.tag)
+		p.value(fv, f.rule)
 	}
 	p.buf = append(p.buf, '}')
 	p.hide, p.opaque = hide, opaque
 }
 
-// value 將 v 依 tag 遮罩後寫出。
-func (p *printer) value(v reflect.Value, tag MaskerType) {
+// value 將 v 依 r 遮罩後寫出。
+func (p *printer) value(v reflect.Value, r *rule) {
 	switch v.Kind() {
 	case reflect.String:
-		p.text(v.String(), tag)
+		p.text(v.String(), r)
 		return
 	case reflect.Struct:
-		p.structValue(v, tag)
+		p.structValue(v, r)
 		return
 	case reflect.Ptr, reflect.Interface:
 		if v.IsNil() {
@@ -106,14 +127,14 @@ func (p *printer) value(v reflect.Value, tag MaskerType) {
 			return
 		}
 	case reflect.Array:
-		p.elems(v, tag)
+		p.elems(v, r)
 		return
 	default:
-		if p.hidden(tag) {
+		if p.hidden(r) {
 			p.buf = append(p.buf, "<nil>"...)
 			return
 		}
-		if p.m.zeroed(tag) {
+		if p.m.zeroed(r) {
 			v = reflect.Zero(v.Type())
 		}
 		p.scalar(v)
@@ -128,57 +149,60 @@ func (p *printer) value(v reflect.Value, tag MaskerType) {
 	p.depth++
 	switch v.Kind() {
 	case reflect.Ptr:
-		if p.hidden(tag) && !maskable(v.Type(), tag) {
+		if p.hidden(r) && !maskable(v.Type(), r.tag) {
 			p.buf = append(p.buf, "<nil>"...)
 			break
 		}
 		p.buf = append(p.buf, '&')
-		p.value(v.Elem(), tag)
+		p.value(v.Elem(), r)
 	case reflect.Interface:
-		if p.hidden(tag) && !maskable(v.Elem().Type(), tag) {
+		if p.hidden(r) && !maskable(v.Elem().Type(), r.tag) {
 			p.buf = append(p.buf, "<nil>"...)
 			break
 		}
-		p.value(v.Elem(), tag)
+		p.value(v.Elem(), r)
 	case reflect.Slice:
-		if isBytes(v.Type()) && tag != verbatim && !structural(tag) {
-			v = reflect.ValueOf(p.m.appendMaskOrHide(nil, tag, string(v.Bytes())))
-			tag = verbatim
+		if r != nil && !r.structural && isBytes(v.Type()) {
+			b := printer{m: p.m}
+			b.text(string(v.Bytes()), r)
+			v, r = reflect.ValueOf(b.buf), nil
 		}
-		p.elems(v, tag)
+		p.elems(v, r)
 	case reflect.Map:
-		p.entries(v, tag)
+		p.entries(v, r)
 	}
 	p.depth--
 }
 
 // hidden 回報目前遇到的「遮不了的值」是否要以 <nil> 取代。
-func (p *printer) hidden(tag MaskerType) bool {
-	return p.opaque && tag != verbatim
+func (p *printer) hidden(r *rule) bool {
+	return p.opaque && r != nil
 }
 
 // text 寫出 string：無 tag 照印；結構類 tag 沿用 Struct 的「原樣複製」，但 Struct 會回 error 時全遮。
-func (p *printer) text(s string, tag MaskerType) {
-	switch {
-	case tag == verbatim, structural(tag) && !p.hide:
+func (p *printer) text(s string, r *rule) {
+	if r == nil || r.structural && !p.hide {
 		p.buf = append(p.buf, s...)
-	default:
-		p.buf = p.m.appendMaskOrHide(p.buf, tag, s)
+		return
+	}
+	var err error
+	if p.buf, err = p.m.appendMask(p.buf, r, s); err != nil {
+		p.buf = p.m.appendHidden(p.buf, s)
 	}
 }
 
 // structValue 寫出 struct：Sensitive 只寫遮罩字串，結構類 tag 依欄位 tag 遮罩，其餘照印全部欄位。
-func (p *printer) structValue(v reflect.Value, tag MaskerType) {
+func (p *printer) structValue(v reflect.Value, r *rule) {
 	info := cachedTypeInfo(v.Type())
 	switch {
 	case info.sensitive:
 		p.buf = append(p.buf, sensitiveText(v)...)
-	case structural(tag):
+	case r != nil && r.structural:
 		p.fields(v, info)
-	case p.hidden(tag):
+	case p.hidden(r):
 		p.buf = append(p.buf, "<nil>"...)
 	default:
-		if p.m.zeroed(tag) {
+		if p.m.zeroed(r) {
 			v = reflect.Zero(v.Type())
 		}
 		p.buf = append(p.buf, '{')
@@ -186,26 +210,26 @@ func (p *printer) structValue(v reflect.Value, tag MaskerType) {
 			if i > 0 {
 				p.buf = append(p.buf, ' ')
 			}
-			p.value(v.Field(i), verbatim)
+			p.value(v.Field(i), nil)
 		}
 		p.buf = append(p.buf, '}')
 	}
 }
 
 // elems 將 slice／array 以 [v0 v1 ...] 寫出。
-func (p *printer) elems(v reflect.Value, tag MaskerType) {
+func (p *printer) elems(v reflect.Value, r *rule) {
 	p.buf = append(p.buf, '[')
 	for i := 0; i < v.Len(); i++ {
 		if i > 0 {
 			p.buf = append(p.buf, ' ')
 		}
-		p.value(v.Index(i), tag)
+		p.value(v.Index(i), r)
 	}
 	p.buf = append(p.buf, ']')
 }
 
 // entries 將 map 以 key 字串排序後的 map[k:v ...] 寫出；key 不遮罩。
-func (p *printer) entries(v reflect.Value, tag MaskerType) {
+func (p *printer) entries(v reflect.Value, r *rule) {
 	type entry struct {
 		key string
 		val reflect.Value
@@ -213,7 +237,7 @@ func (p *printer) entries(v reflect.Value, tag MaskerType) {
 	list := make([]entry, 0, v.Len())
 	for iter := v.MapRange(); iter.Next(); {
 		k := printer{m: p.m, depth: p.depth}
-		k.value(iter.Key(), verbatim)
+		k.value(iter.Key(), nil)
 		if k.cut {
 			// key 裡有循環：整個 map 只輸出標記。不輸出部分 key，否則結果會隨 map 的走訪順序改變。
 			p.cut = true
@@ -230,7 +254,7 @@ func (p *printer) entries(v reflect.Value, tag MaskerType) {
 		}
 		p.buf = append(p.buf, e.key...)
 		p.buf = append(p.buf, ':')
-		p.value(e.val, tag)
+		p.value(e.val, r)
 	}
 	p.buf = append(p.buf, ']')
 }
@@ -253,24 +277,4 @@ func (p *printer) scalar(v reflect.Value) {
 		// fmt 會輸出其持有值，未匯出欄位亦不會 panic。
 		p.buf = fmt.Append(p.buf, v)
 	}
-}
-
-// appendMasker 是能直接寫進緩衝的內建 masker，省去中間字串。
-type appendMasker interface {
-	appendMask(dst []byte, value string) []byte
-}
-
-// appendMaskOrHide 遮罩 value 後附加到 dst；tag 無效時整串換成遮罩字元，絕不輸出原值。
-func (m *MaskerMarshaler) appendMaskOrHide(dst []byte, tag MaskerType, value string) []byte {
-	// 動態 tag（都含 -）優先於已註冊的 masker，交給 Marshal 判斷。
-	if mk, err := m.Get(tag); err == nil && !strings.Contains(string(tag), "-") {
-		if am, ok := mk.(appendMasker); ok {
-			return am.appendMask(dst, value)
-		}
-	}
-	v, err := m.Marshal(tag, value)
-	if err != nil {
-		v = m.hideAll(value)
-	}
-	return append(dst, v...)
 }

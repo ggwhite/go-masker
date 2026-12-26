@@ -88,10 +88,11 @@ func needsShapeCheck(t reflect.Type, tag MaskerType) bool {
 
 // shapeError 在結構類 tag 放錯值時回傳 Struct 應回報的 error：
 // 直接遇到 string，或 mask:"struct" 的 pointer／interface 裡不是 struct。
-func (m *MaskerMarshaler) shapeError(v reflect.Value, tag MaskerType) error {
+func (m *MaskerMarshaler) shapeError(v reflect.Value, r *rule) error {
+	tag := r.tag
 	switch v.Kind() {
 	case reflect.String:
-		_, err := m.Marshal(tag, v.String())
+		_, err := m.mask(r, v.String())
 		return err
 	case reflect.Slice:
 		for i := 0; i < v.Len(); i++ {
@@ -99,7 +100,7 @@ func (m *MaskerMarshaler) shapeError(v reflect.Value, tag MaskerType) error {
 			if el.Kind() == reflect.Interface && el.IsNil() {
 				return fmt.Errorf("input is nil")
 			}
-			if err := m.shapeError(el, tag); err != nil {
+			if err := m.shapeError(el, r); err != nil {
 				return err
 			}
 		}
@@ -113,7 +114,7 @@ func (m *MaskerMarshaler) shapeError(v reflect.Value, tag MaskerType) error {
 		case !el.IsValid():
 			return nil
 		case tag == TypeMapStruct && el.Kind() == reflect.String:
-			return m.shapeError(el, tag)
+			return m.shapeError(el, r)
 		case tag != TypeStruct || el.Kind() == reflect.Struct:
 			return nil
 		case el.Kind() != reflect.Ptr:
@@ -121,7 +122,7 @@ func (m *MaskerMarshaler) shapeError(v reflect.Value, tag MaskerType) error {
 		case el.IsNil():
 			return fmt.Errorf("input is nil pointer")
 		}
-		return m.shapeError(el, tag)
+		return m.shapeError(el, r)
 	}
 	return nil
 }

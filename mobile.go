@@ -10,8 +10,11 @@ type MobileMasker struct {
 //
 //	(&MobileMasker{mask: "*"}).Mask("0987654321") // returns "0987***321"
 func (m *MobileMasker) Mask(value string) string {
-	if len(value) == 0 {
-		return ""
-	}
-	return overlay(value, strLoop(m.mask, 3), 4, 7)
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
+}
+
+// AppendMask 實作 AppendMasker。
+func (m *MobileMasker) AppendMask(dst []byte, value string) []byte {
+	return appendWindow(dst, m.mask, 3, value, 4, 7)
 }

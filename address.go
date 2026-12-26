@@ -1,5 +1,7 @@
 package masker
 
+import "unicode/utf8"
+
 // AddressMasker 是地址的 masker。
 type AddressMasker struct {
 	mask string
@@ -10,12 +12,14 @@ type AddressMasker struct {
 //
 //	(&AddressMasker{mask: "*"}).Mask("台北市內湖區內湖路一段737巷1號1樓") // returns "台北市內湖區******"
 func (m *AddressMasker) Mask(value string) string {
-	l := len([]rune(value))
-	if l == 0 {
-		return ""
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
+}
+
+// AppendMask 實作 AppendMasker。
+func (m *AddressMasker) AppendMask(dst []byte, value string) []byte {
+	if value != "" && utf8.RuneCountInString(value) <= 6 {
+		return appendRepeat(dst, m.mask, 6)
 	}
-	if l <= 6 {
-		return strLoop(m.mask, 6)
-	}
-	return overlay(value, strLoop(m.mask, 6), 6, l)
+	return appendWindow(dst, m.mask, 6, value, 6, toEnd)
 }

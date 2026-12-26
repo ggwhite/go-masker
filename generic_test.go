@@ -2,6 +2,16 @@ package masker
 
 import "testing"
 
+// parseGenericMask 以單一 tag 執行動態 tag 的解析與套用；matched 為 false 代表不是動態 tag。
+func parseGenericMask(maskChar, tag, value string) (string, bool, error) {
+	var r rule
+	if err := r.parse(MaskerType(tag)); err != nil || r.dyn.kind == "" {
+		return "", false, r.parse(MaskerType(tag))
+	}
+	out, _ := r.dyn.append(nil, maskChar, value)
+	return string(out), true, nil
+}
+
 func TestParseGenericMask(t *testing.T) {
 	tests := []struct {
 		tag     string

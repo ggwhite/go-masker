@@ -1,6 +1,6 @@
 package masker
 
-import "strings"
+import "unicode/utf8"
 
 // TelephoneMasker 是市話的 masker。
 type TelephoneMasker struct {
@@ -12,35 +12,25 @@ type TelephoneMasker struct {
 //
 //	(&TelephoneMasker{mask: "*"}).Mask("0227993078") // returns "(02)2799-****"
 func (m *TelephoneMasker) Mask(value string) string {
-	l := len([]rune(value))
-	if l == 0 {
-		return ""
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
+}
+
+// AppendMask 實作 AppendMasker。
+func (m *TelephoneMasker) AppendMask(dst []byte, value string) []byte {
+	value = telCleaner.Replace(value)
+	l := utf8.RuneCountInString(value)
+	if l != 8 && l != 10 {
+		return append(dst, value...)
 	}
-
-	value = strings.ReplaceAll(value, " ", "")
-	value = strings.ReplaceAll(value, "(", "")
-	value = strings.ReplaceAll(value, ")", "")
-	value = strings.ReplaceAll(value, "-", "")
-
-	r := []rune(value)
-	l = len(r)
-
-	if l != 10 && l != 8 {
-		return value
-	}
-
-	ans := ""
-
+	value = validText(value)
 	if l == 10 {
-		ans += "("
-		ans += string(r[:2])
-		ans += ")"
-		r = r[2:]
+		area := runeIndex(value, 2)
+		dst = append(dst, '(')
+		dst = append(dst, value[:area]...)
+		dst = append(dst, ')')
+		value = value[area:]
 	}
-
-	ans += string(r[:4])
-	ans += "-"
-	ans += strLoop(m.mask, 4)
-
-	return ans
+	dst = append(dst, value[:runeIndex(value, 4)]...)
+	return appendRepeat(append(dst, '-'), m.mask, 4)
 }

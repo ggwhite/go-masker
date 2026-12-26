@@ -24,16 +24,13 @@ type NameMasker struct {
 //	(&NameMasker{mask: "*"}).Mask("John")     // returns "J**n"
 //	(&NameMasker{mask: "*"}).Mask("John Doe") // returns "J**n D**e"
 func (m *NameMasker) Mask(value string) string {
-	if value == "" {
-		return ""
-	}
-	return string(m.appendMask(make([]byte, 0, len(value)+8), value))
+	var buf [64]byte
+	return string(m.AppendMask(buf[:0], value))
 }
 
-func (m *NameMasker) appendMask(dst []byte, value string) []byte {
-	if !utf8.ValidString(value) {
-		value = string([]rune(value)) // 不合法的 byte 各換成一個 U+FFFD
-	}
+// AppendMask 實作 AppendMasker。
+func (m *NameMasker) AppendMask(dst []byte, value string) []byte {
+	value = validText(value)
 	for {
 		word, rest, more := strings.Cut(value, " ")
 		dst = m.appendWord(dst, word)
@@ -45,25 +42,13 @@ func (m *NameMasker) appendMask(dst []byte, value string) []byte {
 	}
 }
 
-// appendWord 保留第一個字元，以兩個遮罩字元取代第 2 個（3 字以內）或第 2、3 個字元。
+// appendWord 以兩個遮罩字元取代第 2 個字元；4 字以上取代第 2、3 個字元；單一字元時整個取代。
 func (m *NameMasker) appendWord(dst []byte, word string) []byte {
-	if word == "" {
-		return dst
+	switch l := utf8.RuneCountInString(word); {
+	case l == 1:
+		return appendWindow(dst, m.mask, 2, word, 0, 1)
+	case l > 3:
+		return appendWindow(dst, m.mask, 2, word, 1, 3)
 	}
-	_, n := utf8.DecodeRuneInString(word)
-	first, tail := word[:n], word[n:]
-	if tail != "" {
-		dst = append(dst, first...)
-	}
-	drop := 1
-	if utf8.RuneCountInString(tail) > 2 {
-		drop = 2
-	}
-	for ; drop > 0 && tail != ""; drop-- {
-		_, n = utf8.DecodeRuneInString(tail)
-		tail = tail[n:]
-	}
-	dst = append(dst, m.mask...)
-	dst = append(dst, m.mask...)
-	return append(dst, tail...)
+	return appendWindow(dst, m.mask, 2, word, 1, 2)
 }

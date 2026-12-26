@@ -106,11 +106,9 @@ func (c *checker) field(t, inner reflect.Type, tag MaskerType) error {
 
 // checkTag 回報 tag 是否能用；動態 tag 參數錯誤時回傳說明原因的 error。
 func (m *MaskerMarshaler) checkTag(tag MaskerType) error {
-	_, matched, parseErr := parseGenericMask(m.maskChar, string(tag), "")
-	if matched {
-		return nil
-	}
-	_, err := m.Get(tag)
+	var r rule
+	parseErr := r.parse(tag)
+	_, err := m.find(&r)
 	if err != nil && parseErr != nil {
 		return parseErr
 	}

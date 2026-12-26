@@ -21,14 +21,9 @@ func WithFailClosed() Option {
 	}
 }
 
-// hideAll 將 value 的每個字元換成遮罩字元。
-func (m *MaskerMarshaler) hideAll(value string) string {
-	return strLoop(m.maskChar, utf8.RuneCountInString(value))
-}
-
 // zeroed 回報帶 tag 但無法遮罩的值是否要以 zero value 取代。
-func (m *MaskerMarshaler) zeroed(tag MaskerType) bool {
-	return m.failClosed && tag != verbatim && !structural(tag)
+func (m *MaskerMarshaler) zeroed(r *rule) bool {
+	return m.failClosed && r != nil && !r.structural
 }
 
 // fits 回報 value 是否符合內建 masker 預期的形狀；自訂 masker 一律視為符合。
@@ -42,9 +37,7 @@ func fits(mk Masker, value string) bool {
 	case *CreditMasker:
 		return n >= 13 && n <= 19 && strings.Trim(value, "0123456789") == ""
 	case *TelephoneMasker:
-		for _, c := range " ()-" {
-			n -= strings.Count(value, string(c))
-		}
+		n = utf8.RuneCountInString(telCleaner.Replace(value))
 		return n == 8 || n == 10
 	case *EmailMasker:
 		account, _, ok := strings.Cut(value, "@")
@@ -54,13 +47,4 @@ func fits(mk Masker, value string) bool {
 		return err == nil && !strings.Contains(u.Opaque, "@")
 	}
 	return true
-}
-
-// passedThrough 回報動態 tag 是否因長度不合而沒有遮罩，直接放行了 value。
-// first-N 與 last-N 依使用者指定的長度遮罩，沒有「不合」的情況。
-func passedThrough(tag, value, result string) bool {
-	if strings.HasPrefix(tag, "first-") || strings.HasPrefix(tag, "last-") {
-		return false
-	}
-	return result == value || result == cleanTelValue(value)
 }
