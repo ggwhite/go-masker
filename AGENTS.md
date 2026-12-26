@@ -31,7 +31,9 @@ Each masker type has its own file:
 | `credit.go` | `credit` — masks positions 7–12 |
 | `url.go` | `url` — masks URL password via `url.Redacted()` |
 | `none.go` | `none` — returns value unchanged |
-| `generic.go` | `all`, `first-N`, `last-N` — dynamic masking patterns |
+| `all.go` | `all` — replaces every char |
+| `rule.go` | Parsed tags: `first-N`, `last-N`, `mid-`, `mobile-`, `id-`, `tel-`, masker lookup, `AppendMasker` |
+| `key_rule.go` | `KeyRule`, `MaskKey()`, `MaskMap()`, `MaskJSON()` |
 | `abuse.go` | `abuse` — trie-based word masking |
 | `abuse_loader.go` | Loads abuse word lists from file/reader |
 
@@ -39,11 +41,11 @@ Each masker type has its own file:
 
 1. Create `<type>.go` implementing the `Masker` interface:
    ```go
-   type MyMasker struct{}
-   func (m *MyMasker) Marshal(s, i string) string { ... }
+   type MyMasker struct{ mask string }
+   func (m *MyMasker) Mask(value string) string { ... }
    ```
 2. Add a `MaskerType` constant in `masker.go`
-3. Register it in `NewMaskerMarshaler()` and `DefaultMaskerMarshaler`
+3. Register it in `NewMaskerMarshaler()`
 4. Add tests in `<type>_test.go`
 
 ## Testing

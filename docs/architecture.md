@@ -30,7 +30,7 @@ MaskerMarshaler.Struct()
 
 | Type | File | Role |
 |------|------|------|
-| `Masker` | `masker.go` | Interface — `Marshal(maskChar, value string) string` |
+| `Masker` | `masker.go` | Interface — `Mask(value string) string` |
 | `MaskerMarshaler` | `masker.go` | Registry + reflection engine |
 | `MaskerType` | `masker.go` | String alias for tag values |
 | `AbuseMasker` | `abuse.go` | Trie-based word masker (stateful, needs word list) |
@@ -40,7 +40,12 @@ MaskerMarshaler.Struct()
 
 ```
 ├── masker.go              # Core: MaskerMarshaler, Struct(), Marshal(), interface
-├── generic.go             # AllMasker, first-N/last-N dynamic patterns
+├── rule.go                # Parsed tags, dynamic patterns, masker lookup, AppendMasker
+├── copy.go                # Struct() walker
+├── format.go              # Format() / AppendFormat() walker
+├── type_cache.go          # Per-type field plans
+├── key_rule.go            # MaskKey(), MaskMap(), MaskJSON()
+├── all.go                 # AllMasker
 ├── password.go            # PasswordMasker
 ├── name.go                # NameMasker
 ├── address.go             # AddressMasker
@@ -62,7 +67,7 @@ MaskerMarshaler.Struct()
 
 ## Concurrency
 
-`MaskerMarshaler` is safe for concurrent use. All public methods acquire `sync.RWMutex`. Direct field access to `Maskers` map is NOT safe — use `Register`/`Get`.
+`MaskerMarshaler` is safe for concurrent use. The masker table is copy-on-write: `Register` and `Unregister` replace the whole table under a mutex, and readers load the current table without a lock.
 
 ## Extension Point
 
