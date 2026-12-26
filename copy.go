@@ -27,7 +27,9 @@ func (c *copier) fields(dst, src reflect.Value) error {
 			}
 		}
 		if !f.maskable {
-			dst.Field(f.index).Set(fv)
+			if !c.m.zeroed(f.tag) {
+				dst.Field(f.index).Set(fv)
+			}
 			continue
 		}
 		if err := c.value(dst.Field(f.index), fv, f.tag); err != nil {
@@ -55,7 +57,9 @@ func (c *copier) value(dst, src reflect.Value, tag MaskerType) error {
 		if structural(tag) {
 			return c.fields(dst, src)
 		}
-		dst.Set(src)
+		if !c.m.zeroed(tag) || isSensitiveType(src.Type()) {
+			dst.Set(src)
+		}
 		return nil
 	case reflect.Array:
 		for i := 0; i < src.Len(); i++ {
@@ -69,7 +73,9 @@ func (c *copier) value(dst, src reflect.Value, tag MaskerType) error {
 			return nil
 		}
 	default:
-		dst.Set(src)
+		if !c.m.zeroed(tag) {
+			dst.Set(src)
+		}
 		return nil
 	}
 

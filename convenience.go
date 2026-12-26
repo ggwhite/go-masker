@@ -101,7 +101,8 @@ func All(value string) string {
 }
 
 // Mask 以動態型別遮罩值，底層走 DefaultMaskerMarshaler。
-// 找不到型別時回傳原值（與 MustMarshal 的 panic 行為不同，提供寬鬆的單值入口）。
+// 找不到型別時回傳原值（與 MustMarshal 的 panic 行為不同，提供寬鬆的單值入口）；
+// DefaultMaskerMarshaler 以 WithFailClosed 建立時改為全遮。
 // 同時支援動態 tag first-N / last-N。
 // Example:
 //
@@ -110,6 +111,9 @@ func All(value string) string {
 func Mask(t MaskerType, value string) string {
 	result, err := DefaultMaskerMarshaler.Marshal(t, value)
 	if err != nil {
+		if DefaultMaskerMarshaler.failClosed {
+			return DefaultMaskerMarshaler.hideAll(value)
+		}
 		return value
 	}
 	return result

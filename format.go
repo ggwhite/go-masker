@@ -68,6 +68,9 @@ func (p *printer) fields(sv reflect.Value, info *typeInfo) {
 		}
 		p.hide = f.checkShape && p.m.shapeError(fv, f.tag) != nil
 		p.opaque = f.kind == reflect.Interface && !structural(f.tag)
+		if !f.maskable && p.m.zeroed(f.tag) {
+			fv = reflect.Zero(fv.Type())
+		}
 		p.value(fv, f.tag)
 	}
 	p.buf = append(p.buf, '}')
@@ -105,6 +108,9 @@ func (p *printer) value(v reflect.Value, tag MaskerType) {
 		if p.hidden(tag) {
 			p.buf = append(p.buf, "<nil>"...)
 			return
+		}
+		if p.m.zeroed(tag) {
+			v = reflect.Zero(v.Type())
 		}
 		p.scalar(v)
 		return
@@ -168,6 +174,9 @@ func (p *printer) structValue(v reflect.Value, tag MaskerType) {
 	case p.hidden(tag):
 		p.buf = append(p.buf, "<nil>"...)
 	default:
+		if p.m.zeroed(tag) {
+			v = reflect.Zero(v.Type())
+		}
 		p.buf = append(p.buf, '{')
 		for i := 0; i < v.NumField(); i++ {
 			if i > 0 {
@@ -251,7 +260,7 @@ func (m *MaskerMarshaler) appendMaskOrHide(dst []byte, tag MaskerType, value str
 	}
 	v, err := m.Marshal(tag, value)
 	if err != nil {
-		v = strLoop(m.maskChar, len([]rune(value)))
+		v = m.hideAll(value)
 	}
 	return append(dst, v...)
 }

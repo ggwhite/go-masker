@@ -56,6 +56,8 @@ type MaskerMarshaler struct {
 	maskers  map[MaskerType]Masker
 	maskChar string
 	maxDepth int
+
+	failClosed bool
 }
 
 // Marshal 依 masker 型別回傳遮罩後的值，找不到型別時回傳 error。
@@ -68,11 +70,17 @@ func (m *MaskerMarshaler) Marshal(t MaskerType, value string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if result, matched, err := parseGenericMask(m.maskChar, string(t), value); matched {
+		if m.failClosed && passedThrough(string(t), value, result) {
+			return m.hideAll(value), nil
+		}
 		return result, err
 	}
 	masker, ok := m.maskers[t]
 	if !ok {
 		return "", fmt.Errorf("masker %v not found", t)
+	}
+	if m.failClosed && !fits(masker, value) {
+		return m.hideAll(value), nil
 	}
 	return masker.Mask(value), nil
 }
@@ -91,8 +99,11 @@ func (m *MaskerMarshaler) MustMarshal(t MaskerType, value string) string {
 	return result
 }
 
-// Register 以 masker 型別新增或覆寫一個 masker。
+// Register 以 masker 型別新增或覆寫一個 masker；masker 為 nil 時 panic。
 func (m *MaskerMarshaler) Register(t MaskerType, masker Masker) {
+	if masker == nil {
+		panic(fmt.Sprintf("masker: Register(%q) called with a nil Masker", t))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.maskers[t] = masker
