@@ -208,6 +208,13 @@ fmt.Println(m.Format(foo))
 - `nil` pointers display as `<nil>`
 - Output is deterministic — same input always produces the same string
 
+To write logs without allocating, reuse a buffer with `AppendFormat`:
+
+```go
+buf = m.AppendFormat(buf[:0], &foo)
+w.Write(buf)
+```
+
 ## Masker Types
 
 | Tag         | Description                      | Example Input                    | Example Output                  |
@@ -380,6 +387,22 @@ masker.NewMaskerMarshaler(masker.WithFailClosed()).MustMarshal(masker.TypeID, "A
 
 Cyclic data is safe: `Struct` returns `ErrMaxDepth` and `Format` prints `<max-depth>` (limit 1000, see `WithMaxDepth`).
 
+## Maps and JSON: Mask by Key Name
+
+When there is no struct to tag, let the key name decide:
+
+```go
+rules := []masker.KeyRule{
+    {Keywords: []string{"phone"}, MaskerType: masker.TypeMobile},
+    {Keywords: []string{"password", "token"}},
+}
+
+out, err := m.MaskJSON([]byte(`{"userPhone":"0987654321","token":{"id":7},"page":1}`), rules...)
+fmt.Println(string(out), err) // {"page":1,"token":"****","userPhone":"0987***321"} <nil>
+```
+
+`MaskMap` does the same for a `map[string]any` and `MaskKey` for a single key and value. Name matching is a guess, so prefer struct tags or `Sensitive[T]` when you can change the code. Details: [docs/api.md](docs/api.md#key-rules).
+
 ## Custom Mask Character
 
 By default, `*` is used as the mask character. Use `WithMaskChar` to change it:
@@ -528,7 +551,7 @@ r.Use(ginmasker.Middleware(
 
 `Struct()` caches type metadata on first call via `sync.Map`, so repeated calls on the same struct type skip reflection overhead. Benchmarks show ≥ 50% improvement on subsequent calls.
 
-`Format()` avoids allocating a new struct entirely — it writes masked output directly to a `strings.Builder`, making it the better choice for log-only use cases.
+`Format()` avoids allocating a new struct entirely — it writes masked output directly to a buffer, making it the better choice for log-only use cases. `AppendFormat()` writes to your own buffer and does not allocate when you pass a struct pointer with built-in tags.
 
 ## Migration from v2
 

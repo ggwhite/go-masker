@@ -16,12 +16,12 @@ Complete reference for all built-in masker types.
 | `id` | `id.go` | Masks positions 7–10 | `A123456789` → `A12345****` |
 | `credit` | `credit.go` | Masks positions 7–12 | `4111111111111111` → `411111******1111` |
 | `url` | `url.go` | Masks URL password | `http://u:p@host` → `http://u:xxxxx@host` |
-| `all` | `generic.go` | Replaces every char | `secret` → `******` |
+| `all` | `all.go` | Replaces every char | `secret` → `******` |
 | `abuse` | `abuse.go` | Trie-based word match | `bad word` → `*** word` |
 
 ## Dynamic Tags
 
-Handled by `parseGenericMask()` in `generic.go`. No registration needed.
+Handled by `parseDynamic()` in `rule.go`. No registration needed.
 
 | Pattern | Behavior | Example |
 |---------|----------|---------|

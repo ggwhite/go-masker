@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 循環資料不再造成 stack overflow：`Struct` 回傳 `ErrMaxDepth`，`Format` 輸出 `<max-depth>`。預設上限 1000 層，超過的非循環資料需以 `WithMaxDepth` 調高
 - `[]Phone` 這類具名 string 的 slice、`fmt.Stringer` 欄位裝具名 string，帶 tag 時不再 panic
 - `Format` 對 `interface{}` 內的 string 輸出遮罩值，不再是 `<nil>`
+- `Sensitive[[]byte].Scan` 會複製 driver 的 buffer，driver 重用記憶體後原值不再被改掉
+- 動態 tag 的數字極大時（`mid-9223372036854775807-1`）不再 panic
+- 對 zero value 的 `MaskerMarshaler` 呼叫 `Register` 不再 panic
 - `Register(t, nil)` 立即 panic 並指出 tag，不再等到 `Marshal` 才發生 nil pointer panic
 
 ### Features
@@ -29,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`Validate`** — `masker.Validate[T]()` 在單元測試中找出打錯的 tag、放在數值上的 tag、漏寫的 `mask:"struct"`
 - **`WithFailClosed()`** — 值太短或格式不符時全遮，無法遮罩的值回 zero value；預設關閉
 - **`WithMaxDepth(n)`** — 調整走訪深度上限
+- **`AppendFormat`、`AppendMask`** — 結果直接附加到呼叫端的緩衝；自訂 masker 可選擇實作 `AppendMasker`
+- **`KeyRule` 與 `MaskKey`、`MaskMap`、`MaskJSON`** — 沒有 struct tag 可用時，以 key 名稱決定如何遮罩 map 與 JSON
+
+### Performance
+
+- `Struct` 與 `Format` 的輸出不變、速度約為 v3.3.0 的 3 倍，記憶體配置次數分別由 18 降到 5、55 降到 2
 
 ## [3.3.0] - 2026-07-07
 

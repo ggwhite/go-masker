@@ -27,8 +27,13 @@ Creates an instance with all built-in maskers registered. `DefaultMaskerMarshale
 |--------|-----------|-------------|
 | `Struct` | `(s interface{}) (interface{}, error)` | Masks a struct or struct pointer by its `mask` tags and returns a pointer to a masked copy. The input is not modified. A tag works on strings and `[]byte` at any depth of pointers, slices, arrays, map values and interfaces. |
 | `Format` | `(s interface{}) string` | Deterministic masked string of `s` (Go `%v` style, `&{...}` for pointers, `<nil>` for nil pointers) without allocating a masked struct. Same masking as `Struct`; a slice or map passed directly is masked too. An invalid tag prints mask characters, never the raw value. Never panics; nil input returns `""`. |
+| `AppendFormat` | `(dst []byte, s interface{}) []byte` | Appends the `Format` text to `dst`. With a reused buffer, a struct pointer and built-in tags it does not allocate. |
 | `Marshal` | `(t MaskerType, value string) (string, error)` | Masks one value by masker type; error if the type is not registered. |
 | `MustMarshal` | `(t MaskerType, value string) string` | Like `Marshal`, but panics if the type is not registered. |
+| `AppendMask` | `(dst []byte, t MaskerType, value string) ([]byte, error)` | Like `Marshal`, but appends to `dst`. On error it returns `dst` unchanged. |
+| `MaskKey` | `(key, value string, rules ...KeyRule) (string, bool)` | Masks `value` with the first rule that matches `key`; `false` if no rule matches. See [Key rules](#key-rules). |
+| `MaskMap` | `(v map[string]any, rules ...KeyRule) map[string]any` | Returns a masked copy of a map. |
+| `MaskJSON` | `(raw []byte, rules ...KeyRule) ([]byte, error)` | Masks a JSON document. |
 | `Validate` | `(v interface{}) error` | Reports every field of the type that looks masked but is not. See below. |
 | `Register` | `(t MaskerType, masker Masker)` | Adds or overrides a masker. Panics if `masker` is nil. |
 | `Unregister` | `(t MaskerType)` | Removes a masker. |
@@ -67,6 +72,34 @@ fmt.Println(masker.Validate[Order]())
 
 It also reports malformed dynamic tags, tags on unexported fields, and structural tags with no struct inside. It cannot see what an interface field will hold.
 
+### Key rules
+
+For data that has no struct tags: maps, JSON bodies, log fields. The key name decides how the value is masked.
+
+```go
+type KeyRule struct {
+    Keywords   []string         // case-insensitive substring of the key; "" matches every key
+    Patterns   []*regexp.Regexp // matched against the key as written
+    MaskerType MaskerType       // empty means TypeAll; an unknown type masks every character
+}
+```
+
+```go
+rules := []masker.KeyRule{
+    {Keywords: []string{"phone"}, MaskerType: masker.TypeMobile},
+    {Keywords: []string{"password", "token"}},
+}
+
+out, err := m.MaskJSON([]byte(`{"userPhone":"0987654321","token":{"id":7},"page":1}`), rules...)
+fmt.Println(string(out), err) // {"page":1,"token":"****","userPhone":"0987***321"} <nil>
+```
+
+- The first matching rule wins.
+- A matching string is masked by the rule. Any other matching value, including a whole object or array, becomes 4 mask characters.
+- Without a match, `MaskMap` looks inside `map[string]any` and `[]any` only. Other types, such as `map[string]string` or a struct, stay as they are.
+- `MaskJSON` sorts object keys and keeps numbers as written. Its error never contains the input.
+- Matching by name is a guess: it masks too much (`phone_count`) and misses keys that no rule names. Prefer struct tags or `Sensitive[T]` when you can change the code.
+
 ## Convenience functions
 
 Single-value helpers backed by `DefaultMaskerMarshaler`:
@@ -96,6 +129,15 @@ type Masker interface {
 ```
 
 The mask character is injected when a masker is built, so `Mask` takes only the value. Implement this interface for a custom masker and register it with `MaskerMarshaler.Register`.
+
+A masker may also implement `AppendMasker`. `Format`, `AppendFormat` and `AppendMask` then write its result without an extra string:
+
+```go
+type AppendMasker interface {
+    Masker
+    AppendMask(dst []byte, value string) []byte // must append exactly what Mask returns
+}
+```
 
 Built-in implementations: `NoneMasker`, `PasswordMasker`, `NameMasker`, `AddressMasker`, `EmailMasker`, `MobileMasker`, `TelephoneMasker`, `IDMasker`, `CreditMasker`, `URLMasker`, `AbuseMasker`, `AllMasker`.
 

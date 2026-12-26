@@ -19,13 +19,14 @@ Core files:
 | File | Contents |
 |------|----------|
 | `masker.go` | `Masker` interface, `MaskerType` constants (`TypeXxx`), `MaskerMarshaler` (`Struct`, `Marshal`, `MustMarshal`, `Register`, `Unregister`, `Get`, `List`), `NewMaskerMarshaler(opts ...Option)`, `DefaultMaskerMarshaler` |
-| `format.go` | `MaskerMarshaler.Format` — masked string without building a masked struct |
+| `rule.go` | `rule` — a parsed tag: dynamic tags (`first-N`, `last-N`, `mobile-`, `id-`, `mid-`, `tel-`), masker lookup, and the `mask` / `appendMask` path that every API uses; `AppendMasker`; `appendWindow` and other text helpers |
+| `format.go` | `Format` / `AppendFormat` — masked text without building a masked struct |
+| `key_rule.go` | `KeyRule`, `MaskKey`, `MaskMap`, `MaskJSON` — masking by key name |
 | `copy.go` | `copier` — walks a value and writes the masked copy; the core of `Struct` |
 | `kinds.go` | which types a tag can mask, shape errors, depth limit (`WithMaxDepth`, `ErrMaxDepth`); shared by both walkers and `Validate` |
 | `validate.go` | `Validate` — reports tags that cannot mask |
 | `fail_closed.go` | `WithFailClosed` and the shape each built-in masker expects |
 | `type_cache.go` | Per-type field metadata cache used by `Struct` / `Format` |
-| `generic.go` | `AllMasker` and the dynamic tags (`first-N`, `last-N`, `mobile-`, `id-`, `mid-`, `tel-`) via `parseGenericMask()` |
 | `convenience.go` | Package-level one-value functions (`Mask`, `Mobile`, `Email`, ...) backed by `DefaultMaskerMarshaler` |
 | `sensitive*.go` | `Sensitive[T]` safe type, its constructors (`NewPhone`, ...), options (`WithRedact`, `WithRedactText`) and `database/sql` support |
 | `abuse_loader.go` | `AbuseWordLoader` — loads word lists from file, reader, string or slice |
@@ -45,7 +46,7 @@ Each built-in masker has its own file (full behavior and examples: `docs/masker-
 | `credit.go` | `credit` | masks positions 7–12 |
 | `url.go` | `url` | masks the URL password as fixed `xxxxx`; ignores the mask char |
 | `abuse.go` | `abuse` | trie-based dictionary word masking; empty dictionary returns text unchanged |
-| `generic.go` | `all` | replaces every char |
+| `all.go` | `all` | replaces every char |
 
 Integrations are separate Go sub-modules (own `go.mod`), so the core module keeps zero external dependencies. They require a **published** core version and have no `replace`, so their tests do not use the core in this repo. Test both together with a temporary `go.work` outside the repo:
 
@@ -67,6 +68,7 @@ Public API reference: `docs/api.md`.
 
    func (m *MyMasker) Mask(value string) string { ... }
    ```
+   Built-in maskers also implement `AppendMask(dst, value)` (`AppendMasker`) and let `Mask` call it, so `Format` does not allocate.
 2. Add a `TypeMy MaskerType = "my"` constant in `masker.go`.
 3. Register it in the map inside `NewMaskerMarshaler()` with `&MyMasker{mask: c}`. `DefaultMaskerMarshaler` is built by `NewMaskerMarshaler()`, so it needs no separate step.
 4. Optionally add a package-level function in `convenience.go` and a `Sensitive` constructor in `sensitive_constructors.go`.
@@ -130,7 +132,7 @@ release notes 格式：
 ## Key Types
 
 - `Masker` interface — `Mask(value string) string`; implement to create a custom masker
-- `MaskerMarshaler` — manages maskers; `Struct()`, `Format()`, `Marshal()`, `MustMarshal()`; concurrent-safe
+- `MaskerMarshaler` — manages maskers; `Struct()`, `Format()`, `Marshal()`, `MaskMap()`, `MaskJSON()` and their append forms; concurrent-safe
 - `Option` / `WithMaskChar(rune)` — per-marshaler mask char; never changes `DefaultMaskerMarshaler`
 - `MaskerType` — string alias for `mask:"..."` tag values (`TypeMobile`, ...)
 - `Sensitive[T]` — every automatic output (fmt, JSON, text, slog) is masked; only `Reveal()` returns the raw value
