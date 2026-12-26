@@ -18,12 +18,15 @@ type fieldMask struct {
 	hasTag   bool         // 欄位是否帶有非空的 mask tag
 	tag      MaskerType   // 解析後的 mask tag 值；hasTag == false 時無意義
 	kind     reflect.Kind // 欄位型別的 kind
-	elemKind reflect.Kind // 針對 Slice／Ptr 欄位記錄 element／pointee 的 kind，其餘為 reflect.Invalid
+
+	maskable   bool // 帶 tag 且往下走可能遇到 tag 能作用的值；false 時整個欄位照原樣處理
+	checkShape bool // 需要在執行期以 shapeError 檢查結構類 tag 是否放錯值
 }
 
 // typeInfo 持有單一 struct type 的全部欄位 metadata，依宣告順序排列。
 type typeInfo struct {
-	fields []fieldMask
+	fields    []fieldMask
+	sensitive bool // 型別為 Sensitive[T]：整個複製，輸出時只用它的遮罩字串
 }
 
 // typeCache 快取已解析的 struct type metadata。
@@ -56,19 +59,16 @@ func buildTypeInfo(t reflect.Type) *typeInfo {
 			index:    i,
 			exported: sf.IsExported(),
 			kind:     sf.Type.Kind(),
-			elemKind: reflect.Invalid,
 		}
 		if mtag := sf.Tag.Get(tagName); len(mtag) > 0 {
 			fm.hasTag = true
 			fm.tag = MaskerType(mtag)
-		}
-		switch fm.kind {
-		case reflect.Slice, reflect.Ptr:
-			fm.elemKind = sf.Type.Elem().Kind()
+			fm.maskable = maskable(sf.Type, fm.tag)
+			fm.checkShape = needsShapeCheck(sf.Type, fm.tag)
 		}
 		fields = append(fields, fm)
 	}
-	return &typeInfo{fields: fields}
+	return &typeInfo{fields: fields, sensitive: isSensitiveType(t)}
 }
 
 // resetTypeCache 清空 type metadata cache 與解析計數，僅供同 package 測試／benchmark 使用，不對外匯出。

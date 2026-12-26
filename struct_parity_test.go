@@ -286,7 +286,7 @@ func TestStruct_MapStructs(t *testing.T) {
 			}{Items: map[int]item{}},
 		},
 		{
-			name: "map without mapstruct tag",
+			name: "struct tag on a map masks its values",
 			in: struct {
 				Items map[int]item `mask:"struct"`
 			}{
@@ -295,7 +295,7 @@ func TestStruct_MapStructs(t *testing.T) {
 			want: &struct {
 				Items map[int]item `mask:"struct"`
 			}{
-				Items: map[int]item{1: {ID: "A123456789"}},
+				Items: map[int]item{1: {ID: "A12345****"}},
 			},
 		},
 		{

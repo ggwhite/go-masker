@@ -80,6 +80,7 @@
 - interface 內的 string 遮罩後放回普通 `string`，與今天相同；普通 `string` 放不進該 interface 時（P4）轉回原本的具名型別再放。
 - 未知 tag：新支援的 kind 與 `string` 欄位一致，`Struct` 回 error、`Format` 全遮。這是行為改變：`*string` 加上打錯的 tag 今天靜默外洩，之後回 error。
 - `Format` 與 `Struct` 對齊（含 B2）。唯一例外：interface 內裝著遮罩類 tag 遮不了的值（數值、struct）時，`Format` 維持印 `<nil>`，NEVER 為了對齊而印出今天沒印的原值。
+- `Format` 直接收 slice、map（`m.Format([]User{…})`）時，裡面的 struct 也依 tag 遮罩；今天會印出原值。
 - `[]byte` 在 `Format` 的外觀維持 `%v` 的數字清單，內容換成遮罩後的 bytes。
 
 ### 2. `Validate`
@@ -125,7 +126,7 @@ m := masker.NewMaskerMarshaler(masker.WithFailClosed())
 | `credit` | 不是 13–19 位純數字（帶 `-` 或空白的卡號因此全遮） |
 | `tel`、`tel-…` | 清理後長度不符，今天會原樣回傳的情況 |
 | `email` | 沒有 `@`，或 `@` 前不超過 3 字元（今天整段帳號會露出） |
-| `url` | 解析失敗 |
+| `url` | 解析失敗，或解析成帶 `@` 的 opaque URL（`user:pw@tcp(host)/db` 這種 DSN） |
 | `mid-`、`mobile-F-E`、`id-F-E` | `F+E >= 長度` |
 
 - 空字串維持空字串。`none`、`password`、`name`、`addr`、`all`、`abuse`、`first-N`、`last-N` 不變。
@@ -188,7 +189,7 @@ func (m *MaskerMarshaler) MaskJSON(raw []byte, rules ...KeyRule) ([]byte, error)
 - `MaskJSON` 解析失敗回 error，且 error 不含內容片段。數字以 `json.Number` 處理，避免大整數失真。
 - `zapfield.Rule` 改為 `= masker.KeyRule` alias，`InterceptRules` 與其比對順序不變。zapfield 今天遇未知 `MaskerType` 會輸出原值，改用新引擎後變成全遮。
 - `ginmasker` 的 JSON 遮罩改呼叫 `MaskJSON`。行為改變：未命中的數字保留原文，因此大整數不再失真，`1.0` 不再變 `1`、`1e3` 不再變 `1000`；`1e400` 這類超出 float64 的數字不再讓整個 body 被判為無法解析。
-- 發版順序：sub-module 的 go.mod 目前 require core `v3.1.0`，`replace` 只在本 repo 有效。必須先發含 `KeyRule` 的 core 版本，再升 sub-module 的 require 並發版；CI 因 `replace` 測不出漏升。
+- 發版順序：sub-module 的 go.mod require 已發佈的 core `v3.1.0`，沒有 `replace`，所以本 repo 與 CI 的 sub-module 測試跑的都是 v3.1.0，不是 repo 內的 core（CLAUDE.md 的描述有誤）。必須先發含 `KeyRule` 的 core 版本，再升 sub-module 的 require 並發版。在那之前以暫時的 `go.work` 測試兩者的組合。
 
 ## 順序與發版
 

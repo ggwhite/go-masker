@@ -31,305 +31,227 @@ func (m *MaskerMarshaler) Format(s interface{}) string {
 	if s == nil {
 		return ""
 	}
-	var b strings.Builder
-	// 預先配置一塊緩衝，以單次分配取代 Builder 漸進成長造成的多次 realloc。
-	b.Grow(256)
-	m.writeRoot(&b, reflect.ValueOf(s))
-	return b.String()
+	// 預先配置一塊緩衝，減少漸進成長造成的多次 realloc。
+	p := printer{m: m, buf: make([]byte, 0, 256)}
+	p.value(reflect.ValueOf(s), TypeStruct)
+	return string(p.buf)
 }
 
-// writeRoot 將頂層值寫入 b：struct 套遮罩展開、ptr-to-struct 以 &{...} 展開，其餘以確定性方式輸出。
-func (m *MaskerMarshaler) writeRoot(b *strings.Builder, v reflect.Value) {
-	switch v.Kind() {
-	case reflect.Ptr:
-		if v.IsNil() {
-			b.WriteString("<nil>")
-			return
-		}
-		b.WriteByte('&')
-		m.writeStructMasked(b, v.Elem())
-	case reflect.Struct:
-		m.writeStructMasked(b, v)
-	default:
-		writeVerbatim(b, v)
-	}
+// verbatim 是 printer 的「不遮罩」tag，用於沒有 mask tag 的欄位。
+const verbatim MaskerType = ""
+
+// printer 把值遮罩後以確定性的 %v 風格寫進 buf，是 Format 的走訪器。
+type printer struct {
+	m     *MaskerMarshaler
+	buf   []byte
+	depth int
+
+	cut    bool // 已超過深度上限：之後的參照一律輸出 <max-depth>，避免循環加分支造成指數成長
+	hide   bool // 目前欄位的 tag 在 Struct 會回 error：直接遇到的 string 全遮
+	opaque bool // 目前在帶遮罩類 tag 的 interface 欄位裡：遮不了的值輸出 <nil>，不印原值
 }
 
-// writeStructMasked 依 cache 的 typeInfo 將遮罩後的 struct 內容以 {f0 f1 ...} 寫入 b。
-// 未匯出欄位輸出其 zero value（與 Struct() 保持 zero 的行為一致），無 tag 欄位以原值確定性輸出。
-// 非 struct 值會退回 writeVerbatim，避免對 mask:"struct" 標錯型別的欄位 panic。
-func (m *MaskerMarshaler) writeStructMasked(b *strings.Builder, sv reflect.Value) {
-	if sv.Kind() != reflect.Struct {
-		writeVerbatim(b, sv)
-		return
-	}
-	info := cachedTypeInfo(sv.Type())
-	b.WriteByte('{')
-	for idx, f := range info.fields {
-		if idx > 0 {
-			b.WriteByte(' ')
+// fields 將 struct 以 {f0 f1 ...} 寫出，帶 tag 的欄位套用遮罩。
+// 未匯出欄位輸出其 zero value，與 Struct 的結果一致。
+func (p *printer) fields(sv reflect.Value, info *typeInfo) {
+	hide, opaque := p.hide, p.opaque
+	p.buf = append(p.buf, '{')
+	for i := range info.fields {
+		if i > 0 {
+			p.buf = append(p.buf, ' ')
 		}
-		if !f.exported {
-			writeVerbatim(b, reflect.Zero(sv.Field(f.index).Type()))
-			continue
-		}
+		f := &info.fields[i]
 		fv := sv.Field(f.index)
-		if !f.hasTag {
-			writeVerbatim(b, fv)
+		if !f.exported {
+			p.value(reflect.Zero(fv.Type()), verbatim)
 			continue
 		}
-		// string 是最常見的遮罩欄位，內聯處理避免 reflect.Value 跨方法逃逸至 heap。
-		if f.kind == reflect.String {
-			if v, err := m.Marshal(f.tag, fv.String()); err == nil {
-				b.WriteString(v)
-			} else {
-				b.WriteString(strLoop(m.maskChar, len([]rune(fv.String()))))
-			}
-			continue
-		}
-		m.writeMaskedField(b, fv, f)
+		p.hide = f.checkShape && p.m.shapeError(fv, f.tag) != nil
+		p.opaque = f.kind == reflect.Interface && !structural(f.tag)
+		p.value(fv, f.tag)
 	}
-	b.WriteByte('}')
+	p.buf = append(p.buf, '}')
+	p.hide, p.opaque = hide, opaque
 }
 
-// writeMaskedField 對單一帶 tag 欄位套用與 Struct() 相同的遮罩語意，並以確定性方式寫入 b。
-func (m *MaskerMarshaler) writeMaskedField(b *strings.Builder, fv reflect.Value, f fieldMask) {
-	switch f.kind {
-	default:
-		writeVerbatim(b, fv)
+// value 將 v 依 tag 遮罩後寫出。
+func (p *printer) value(v reflect.Value, tag MaskerType) {
+	switch v.Kind() {
+	case reflect.String:
+		p.text(v.String(), tag)
+		return
 	case reflect.Struct:
-		if f.tag == TypeStruct {
-			m.writeStructMasked(b, fv)
-		} else {
-			writeVerbatim(b, fv)
-		}
-	case reflect.Ptr:
-		if fv.IsNil() {
-			b.WriteString("<nil>")
+		p.structValue(v, tag)
+		return
+	case reflect.Ptr, reflect.Interface:
+		if v.IsNil() {
+			p.buf = append(p.buf, "<nil>"...)
 			return
 		}
-		b.WriteByte('&')
-		if f.tag == TypeStruct {
-			m.writeStructMasked(b, fv.Elem())
-		} else {
-			writeVerbatim(b, fv.Elem())
+	case reflect.Slice:
+		if v.IsNil() {
+			p.buf = append(p.buf, "[]"...)
+			return
 		}
 	case reflect.Map:
-		if fv.IsNil() {
-			b.WriteString("map[]")
+		if v.IsNil() {
+			p.buf = append(p.buf, "map[]"...)
 			return
 		}
-		if f.tag != TypeMapStruct {
-			writeVerbatim(b, fv)
-			return
-		}
-		m.writeMaskedMap(b, fv)
-	case reflect.Slice:
-		if fv.IsNil() {
-			b.WriteString("[]")
-			return
-		}
-		m.writeMaskedSlice(b, fv, f)
-	case reflect.Interface:
-		if fv.IsNil() {
-			b.WriteString("<nil>")
-			return
-		}
-		if f.tag != TypeStruct {
-			// Struct() 對非 struct tag 的 interface 欄位不複製（保持 zero），對應 <nil>。
-			b.WriteString("<nil>")
-			return
-		}
-		m.writeStructPtrOrValue(b, fv.Elem())
-	}
-}
-
-// writeMaskedMap 以 mapstruct 語意遮罩每個 value，並以 key 排序後的確定性 map[k:v ...] 寫入 b。
-func (m *MaskerMarshaler) writeMaskedMap(b *strings.Builder, fv reflect.Value) {
-	type entry struct{ k, v string }
-	entries := make([]entry, 0, fv.Len())
-	iter := fv.MapRange()
-	for iter.Next() {
-		maskedValue, err := m.maskMapStructValue(iter.Value())
-		if err != nil {
-			maskedValue = iter.Value()
-		}
-		var kb, vb strings.Builder
-		writeVerbatim(&kb, iter.Key())
-		writeVerbatim(&vb, maskedValue)
-		entries = append(entries, entry{kb.String(), vb.String()})
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].k < entries[j].k })
-	b.WriteString("map[")
-	for i, e := range entries {
-		if i > 0 {
-			b.WriteByte(' ')
-		}
-		b.WriteString(e.k)
-		b.WriteByte(':')
-		b.WriteString(e.v)
-	}
-	b.WriteByte(']')
-}
-
-// writeMaskedSlice 依 element kind 套用與 Struct() 相同的 slice 遮罩語意，輸出 [v0 v1 ...]。
-func (m *MaskerMarshaler) writeMaskedSlice(b *strings.Builder, fv reflect.Value, f fieldMask) {
-	b.WriteByte('[')
-	switch {
-	case f.elemKind == reflect.String:
-		for i := 0; i < fv.Len(); i++ {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			v, err := m.Marshal(f.tag, fv.Index(i).String())
-			if err != nil {
-				v = strLoop(m.maskChar, len([]rune(fv.Index(i).String())))
-			}
-			b.WriteString(v)
-		}
-	case f.elemKind == reflect.Struct && f.tag == TypeStruct:
-		for i := 0; i < fv.Len(); i++ {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			m.writeStructMasked(b, fv.Index(i))
-		}
-	case f.elemKind == reflect.Ptr && f.tag == TypeStruct:
-		for i := 0; i < fv.Len(); i++ {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			el := fv.Index(i)
-			if el.IsNil() {
-				b.WriteString("<nil>")
-				continue
-			}
-			b.WriteByte('&')
-			m.writeStructMasked(b, el.Elem())
-		}
-	case f.elemKind == reflect.Interface && f.tag == TypeStruct:
-		for i := 0; i < fv.Len(); i++ {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			el := fv.Index(i)
-			if el.IsNil() {
-				b.WriteString("<nil>")
-				continue
-			}
-			m.writeStructPtrOrValue(b, el.Elem())
-		}
+	case reflect.Array:
+		p.elems(v, tag)
+		return
 	default:
-		for i := 0; i < fv.Len(); i++ {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			writeVerbatim(b, fv.Index(i))
-		}
-	}
-	b.WriteByte(']')
-}
-
-// writeStructPtrOrValue 將一個具體值（可能是 struct 或 ptr-to-struct）以遮罩後確定性形式寫入 b。
-// 對應 Struct() 處理 interface／slice-of-interface 時依底層是否為 pointer 而展開的兩條分支。
-func (m *MaskerMarshaler) writeStructPtrOrValue(b *strings.Builder, ev reflect.Value) {
-	if ev.Kind() == reflect.Ptr {
-		if ev.IsNil() {
-			b.WriteString("<nil>")
+		if p.hidden(tag) {
+			p.buf = append(p.buf, "<nil>"...)
 			return
 		}
-		b.WriteByte('&')
-		m.writeStructMasked(b, ev.Elem())
+		p.scalar(v)
 		return
 	}
-	m.writeStructMasked(b, ev)
-}
 
-// writeVerbatim 將 v 以確定性方式（不含記憶體位址）寫入 b，不套用任何遮罩。
-// 用於無 tag 欄位、未匯出欄位 zero value 等「Struct() 直接複製」的情境：
-// pointer 一律以 &<展開> 或 <nil> 呈現、struct 遞迴展開、scalar 走 fmt %v。
-func writeVerbatim(b *strings.Builder, v reflect.Value) {
+	if p.cut || p.depth >= p.m.depthLimit() {
+		p.cut = true
+		p.buf = append(p.buf, "<max-depth>"...)
+		return
+	}
+	p.depth++
 	switch v.Kind() {
 	case reflect.Ptr:
-		if v.IsNil() {
-			b.WriteString("<nil>")
-			return
+		if p.hidden(tag) && !maskable(v.Type(), tag) {
+			p.buf = append(p.buf, "<nil>"...)
+			break
 		}
-		b.WriteByte('&')
-		writeVerbatim(b, v.Elem())
+		p.buf = append(p.buf, '&')
+		p.value(v.Elem(), tag)
 	case reflect.Interface:
-		if v.IsNil() {
-			b.WriteString("<nil>")
-			return
+		if p.hidden(tag) && !maskable(v.Elem().Type(), tag) {
+			p.buf = append(p.buf, "<nil>"...)
+			break
 		}
-		writeVerbatim(b, v.Elem())
-	case reflect.Struct:
-		b.WriteByte('{')
+		p.value(v.Elem(), tag)
+	case reflect.Slice:
+		if isBytes(v.Type()) && tag != verbatim && !structural(tag) {
+			v = reflect.ValueOf(p.m.appendMaskOrHide(nil, tag, string(v.Bytes())))
+			tag = verbatim
+		}
+		p.elems(v, tag)
+	case reflect.Map:
+		p.entries(v, tag)
+	}
+	p.depth--
+}
+
+// hidden 回報目前遇到的「遮不了的值」是否要以 <nil> 取代。
+func (p *printer) hidden(tag MaskerType) bool {
+	return p.opaque && tag != verbatim
+}
+
+// text 寫出 string：無 tag 照印；結構類 tag 沿用 Struct 的「原樣複製」，但 Struct 會回 error 時全遮。
+func (p *printer) text(s string, tag MaskerType) {
+	switch {
+	case tag == verbatim, structural(tag) && !p.hide:
+		p.buf = append(p.buf, s...)
+	default:
+		p.buf = p.m.appendMaskOrHide(p.buf, tag, s)
+	}
+}
+
+// structValue 寫出 struct：Sensitive 只寫遮罩字串，結構類 tag 依欄位 tag 遮罩，其餘照印全部欄位。
+func (p *printer) structValue(v reflect.Value, tag MaskerType) {
+	info := cachedTypeInfo(v.Type())
+	switch {
+	case info.sensitive:
+		p.buf = append(p.buf, sensitiveText(v)...)
+	case structural(tag):
+		p.fields(v, info)
+	case p.hidden(tag):
+		p.buf = append(p.buf, "<nil>"...)
+	default:
+		p.buf = append(p.buf, '{')
 		for i := 0; i < v.NumField(); i++ {
 			if i > 0 {
-				b.WriteByte(' ')
+				p.buf = append(p.buf, ' ')
 			}
-			writeVerbatim(b, v.Field(i))
+			p.value(v.Field(i), verbatim)
 		}
-		b.WriteByte('}')
-	case reflect.Slice, reflect.Array:
-		if v.Kind() == reflect.Slice && v.IsNil() {
-			b.WriteString("[]")
-			return
+		p.buf = append(p.buf, '}')
+	}
+}
+
+// elems 將 slice／array 以 [v0 v1 ...] 寫出。
+func (p *printer) elems(v reflect.Value, tag MaskerType) {
+	p.buf = append(p.buf, '[')
+	for i := 0; i < v.Len(); i++ {
+		if i > 0 {
+			p.buf = append(p.buf, ' ')
 		}
-		b.WriteByte('[')
-		for i := 0; i < v.Len(); i++ {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			writeVerbatim(b, v.Index(i))
+		p.value(v.Index(i), tag)
+	}
+	p.buf = append(p.buf, ']')
+}
+
+// entries 將 map 以 key 字串排序後的 map[k:v ...] 寫出；key 不遮罩。
+func (p *printer) entries(v reflect.Value, tag MaskerType) {
+	type entry struct {
+		key string
+		val reflect.Value
+	}
+	list := make([]entry, 0, v.Len())
+	for iter := v.MapRange(); iter.Next(); {
+		k := printer{m: p.m, depth: p.depth}
+		k.value(iter.Key(), verbatim)
+		list = append(list, entry{string(k.buf), iter.Value()})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].key < list[j].key })
+	p.buf = append(p.buf, "map["...)
+	for i, e := range list {
+		if i > 0 {
+			p.buf = append(p.buf, ' ')
 		}
-		b.WriteByte(']')
-	case reflect.Map:
-		if v.IsNil() {
-			b.WriteString("map[]")
-			return
-		}
-		writeVerbatimMap(b, v)
-	case reflect.String:
-		b.WriteString(v.String())
+		p.buf = append(p.buf, e.key...)
+		p.buf = append(p.buf, ':')
+		p.value(e.val, tag)
+	}
+	p.buf = append(p.buf, ']')
+}
+
+// scalar 寫出沒有內層的值。
+func (p *printer) scalar(v reflect.Value) {
+	switch v.Kind() {
 	case reflect.Bool:
-		b.WriteString(strconv.FormatBool(v.Bool()))
+		p.buf = strconv.AppendBool(p.buf, v.Bool())
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		b.WriteString(strconv.FormatInt(v.Int(), 10))
+		p.buf = strconv.AppendInt(p.buf, v.Int(), 10)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		b.WriteString(strconv.FormatUint(v.Uint(), 10))
+		p.buf = strconv.AppendUint(p.buf, v.Uint(), 10)
 	case reflect.Float32:
-		b.WriteString(strconv.FormatFloat(v.Float(), 'g', -1, 32))
+		p.buf = strconv.AppendFloat(p.buf, v.Float(), 'g', -1, 32)
 	case reflect.Float64:
-		b.WriteString(strconv.FormatFloat(v.Float(), 'g', -1, 64))
+		p.buf = strconv.AppendFloat(p.buf, v.Float(), 'g', -1, 64)
 	default:
 		// 其餘罕見 kind（complex、chan、func 等）：傳入 reflect.Value，
 		// fmt 會輸出其持有值，未匯出欄位亦不會 panic。
-		fmt.Fprintf(b, "%v", v)
+		p.buf = fmt.Append(p.buf, v)
 	}
 }
 
-// writeVerbatimMap 以 key 排序輸出 map[k:v ...]，確保確定性。
-func writeVerbatimMap(b *strings.Builder, v reflect.Value) {
-	type entry struct{ k, v string }
-	entries := make([]entry, 0, v.Len())
-	iter := v.MapRange()
-	for iter.Next() {
-		var kb, vb strings.Builder
-		writeVerbatim(&kb, iter.Key())
-		writeVerbatim(&vb, iter.Value())
-		entries = append(entries, entry{kb.String(), vb.String()})
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].k < entries[j].k })
-	b.WriteString("map[")
-	for i, e := range entries {
-		if i > 0 {
-			b.WriteByte(' ')
+// appendMasker 是能直接寫進緩衝的內建 masker，省去中間字串。
+type appendMasker interface {
+	appendMask(dst []byte, value string) []byte
+}
+
+// appendMaskOrHide 遮罩 value 後附加到 dst；tag 無效時整串換成遮罩字元，絕不輸出原值。
+func (m *MaskerMarshaler) appendMaskOrHide(dst []byte, tag MaskerType, value string) []byte {
+	// 動態 tag（都含 -）優先於已註冊的 masker，交給 Marshal 判斷。
+	if mk, err := m.Get(tag); err == nil && !strings.Contains(string(tag), "-") {
+		if am, ok := mk.(appendMasker); ok {
+			return am.appendMask(dst, value)
 		}
-		b.WriteString(e.k)
-		b.WriteByte(':')
-		b.WriteString(e.v)
 	}
-	b.WriteByte(']')
+	v, err := m.Marshal(tag, value)
+	if err != nil {
+		v = strLoop(m.maskChar, len([]rune(value)))
+	}
+	return append(dst, v...)
 }
