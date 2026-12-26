@@ -79,7 +79,7 @@
 - 結構類 tag 的 `Struct` error 情境（L8、L9）中，`Format` 仍往下走到葉節點：有 tag 的欄位照 tag 遮罩（tag 無效則全遮），直接遇到的 string 全遮，其他純量照印。NEVER 印出未遮罩的 string。
 - interface 內的 string 遮罩後放回普通 `string`，與今天相同；普通 `string` 放不進該 interface 時（P4）轉回原本的具名型別再放。
 - 未知 tag：新支援的 kind 與 `string` 欄位一致，`Struct` 回 error、`Format` 全遮。這是行為改變：`*string` 加上打錯的 tag 今天靜默外洩，之後回 error。
-- `Format` 與 `Struct` 對齊（含 B2）。唯一例外：interface 內裝著遮罩類 tag 遮不了的值（數值、struct）時，`Format` 維持印 `<nil>`，NEVER 為了對齊而印出今天沒印的原值。
+- `Format` 與 `Struct` 對齊（含 B2）。唯一例外：interface 內裝著遮罩類 tag 遮不了的值（數值、struct）時，`Format` 維持印 `<nil>`，NEVER 為了對齊而印出今天沒印的原值。`interface{}` 欄位帶 `mapstruct` 時 `Format` 一律維持 `<nil>`。
 - `Format` 直接收 slice、map（`m.Format([]User{…})`）時，裡面的 struct 也依 tag 遮罩；今天會印出原值。
 - `[]byte` 在 `Format` 的外觀維持 `%v` 的數字清單，內容換成遮罩後的 bytes。
 
@@ -148,6 +148,7 @@ m := masker.NewMaskerMarshaler(masker.WithFailClosed())
 - 一個遞迴走訪規則，兩種輸出：寫進新 struct（`Struct`）、寫進 `[]byte`（`Format`）。`maskMapStructValue`、重複的 slice 分支與兩份 map 輸出都併入。
 - 動態 tag 的「解析」與「套用」分開：解析在編譯計畫時做一次，`Validate` 共用同一個解析函式。`mobile-`／`id-`／`mid-` 合成一份。
 - 必須保留的陷阱：動態 tag 參數不合法時，今天會退回查已註冊的 masker，所以 `Register("id-card", …)` 可用；合法的動態 tag 優先於同名註冊。
+- `appendMaskOrHide` 直接呼叫 `appendMask`，沒有經過 fail-closed 的 `fits` 檢查；目前只有 `NameMasker` 實作所以無害，其他 masker 加入前必須補上。
 - 內建 masker 以 append 方式直接寫入 buffer；自訂 masker 走 `Mask`。spike 的 ASCII 快速路徑可沿用，非 ASCII 與不合法 UTF-8 走原本邏輯。
 - 只有匯出欄位的 struct 可整份複製再改寫帶 tag 的欄位；含未匯出欄位者維持 zero value 行為。
 - masker 註冊表改成 copy-on-write（寫入時複製新表，讀取不加鎖）。`Unregister`、`Get`、`List` 行為不變。

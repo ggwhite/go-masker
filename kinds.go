@@ -16,6 +16,7 @@ var ErrMaxDepth = errors.New("masker: max depth exceeded")
 // WithMaxDepth 設定 Struct 與 Format 往下走訪的層數上限，預設 1000；n <= 0 時忽略。
 // 每穿過一層 pointer、map、slice 或 interface 計為一層。
 // 超過時 Struct 回傳 ErrMaxDepth，Format 在該處輸出 <max-depth>。
+// 不要設到數百萬以上：循環資料會在到達上限前先耗盡 goroutine stack，讓整個 process 結束。
 func WithMaxDepth(n int) Option {
 	return func(m *MaskerMarshaler) {
 		if n > 0 {
@@ -111,7 +112,7 @@ func (m *MaskerMarshaler) shapeError(v reflect.Value, tag MaskerType) error {
 		switch {
 		case !el.IsValid():
 			return nil
-		case el.Kind() == reflect.String:
+		case tag == TypeMapStruct && el.Kind() == reflect.String:
 			return m.shapeError(el, tag)
 		case tag != TypeStruct || el.Kind() == reflect.Struct:
 			return nil

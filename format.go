@@ -66,6 +66,10 @@ func (p *printer) fields(sv reflect.Value, info *typeInfo) {
 			p.value(reflect.Zero(fv.Type()), verbatim)
 			continue
 		}
+		if f.kind == reflect.Interface && f.tag == TypeMapStruct {
+			p.buf = append(p.buf, "<nil>"...) // Struct 會原樣複製裡面的純量，這裡不印以免露出原值
+			continue
+		}
 		p.hide = f.checkShape && p.m.shapeError(fv, f.tag) != nil
 		p.opaque = f.kind == reflect.Interface && !structural(f.tag)
 		if !f.maskable && p.m.zeroed(f.tag) {
@@ -210,6 +214,12 @@ func (p *printer) entries(v reflect.Value, tag MaskerType) {
 	for iter := v.MapRange(); iter.Next(); {
 		k := printer{m: p.m, depth: p.depth}
 		k.value(iter.Key(), verbatim)
+		if k.cut {
+			// key 裡有循環：整個 map 只輸出標記。不輸出部分 key，否則結果會隨 map 的走訪順序改變。
+			p.cut = true
+			p.buf = append(p.buf, "map[<max-depth>]"...)
+			return
+		}
 		list = append(list, entry{string(k.buf), iter.Value()})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].key < list[j].key })

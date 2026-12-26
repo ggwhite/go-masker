@@ -147,6 +147,15 @@ func TestWalkFormatNeverShowsMore(t *testing.T) {
 			t.Errorf("Format(%T) = %s, want {<nil>}", v, got)
 		}
 	}
+	// mapstruct 放在 interface 欄位：Format 一向只印 <nil>，不得因為走訪範圍變大而印出原值。
+	s := rawPhone
+	for _, v := range []any{s, &s, []string{s}, []any{s}, map[string]string{"a": s}, []byte(s), struct{ V string }{s}} {
+		if got := m.Format(struct {
+			V any `mask:"mapstruct"`
+		}{v}); got != "{<nil>}" {
+			t.Errorf("Format(mapstruct on %T) = %s, want {<nil>}", v, got)
+		}
+	}
 	if got := m.Format(holder{[]any{walkIn{rawPhone}, rawPhone}}); got != "{[<nil> 0987***321]}" {
 		t.Errorf("Format([]any) = %s", got)
 	}
@@ -242,7 +251,7 @@ func TestWalkRejectedShapes(t *testing.T) {
 		}{s}, "{**********}"},
 		{"interface string mapstruct", struct {
 			V any `mask:"mapstruct"`
-		}{s}, "{**********}"},
+		}{s}, "{<nil>}"},
 		{"interface slice", struct {
 			V any `mask:"struct"`
 		}{ins}, "{[{0987***321}]}"},
@@ -367,6 +376,43 @@ func TestMaxDepthStopsCycles(t *testing.T) {
 				t.Errorf("took %v", d)
 			}
 		})
+	}
+}
+
+type ringKey struct{ M map[*ringKey]int }
+
+// TestMaxDepthStopsCyclesInMapKeys：循環經過 map key 時，Format 要在時限內結束且輸出固定。
+func TestMaxDepthStopsCyclesInMapKeys(t *testing.T) {
+	a, b := &ringKey{}, &ringKey{}
+	a.M = map[*ringKey]int{a: 1, b: 2}
+	b.M = a.M
+	done := make(chan string, 1)
+	go func() {
+		m := NewMaskerMarshaler()
+		first := m.Format(a)
+		for i := 0; i < 20; i++ {
+			if again := m.Format(a); again != first {
+				first = "not deterministic"
+			}
+		}
+		done <- first
+	}()
+	select {
+	case got := <-done:
+		if want := "&{map[<max-depth>]}"; got != want {
+			t.Errorf("Format = %.200s, want %s", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Format did not finish")
+	}
+}
+
+func TestStructErrorForStringInInterface(t *testing.T) {
+	_, err := NewMaskerMarshaler().Struct(struct {
+		V any `mask:"struct"`
+	}{"x"})
+	if want := "input must be a struct or pointer to struct, got string"; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %s", err, want)
 	}
 }
 
