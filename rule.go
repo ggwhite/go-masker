@@ -126,10 +126,11 @@ func (d *dynamicTag) append(dst []byte, maskChar, value string) ([]byte, bool) {
 }
 
 func (d *dynamicTag) appendTel(dst []byte, maskChar, value string) ([]byte, bool) {
+	empty := value == ""
 	value = strings.TrimPrefix(telCleaner.Replace(value), "+")
 	intl, region, prefix := d.n[0], d.n[1], d.n[2]-4
 	if l := utf8.RuneCountInString(value); l != intl+region+prefix+4 {
-		return append(dst, value...), l == 0
+		return append(dst, value...), empty
 	}
 	value = validText(value)
 	if intl > 0 {

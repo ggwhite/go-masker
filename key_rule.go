@@ -66,7 +66,8 @@ func (m *MaskerMarshaler) MaskKey(key, value string, rules ...KeyRule) (string, 
 //		masker.KeyRule{Keywords: []string{"phone"}, MaskerType: masker.TypeMobile})
 //	// map[page:1 phone:0987***321]
 func (m *MaskerMarshaler) MaskMap(v map[string]any, rules ...KeyRule) map[string]any {
-	out, _ := m.maskTree(v, rules, 0).(map[string]any)
+	w := keyWalker{m: m, rules: rules}
+	out, _ := w.value(v).(map[string]any)
 	return out
 }
 
@@ -82,46 +83,52 @@ func (m *MaskerMarshaler) MaskJSON(raw []byte, rules ...KeyRule) ([]byte, error)
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, errInvalidJSON
 	}
-	return json.Marshal(m.maskTree(v, rules, 0))
+	w := keyWalker{m: m, rules: rules}
+	return json.Marshal(w.value(v))
 }
 
 var errInvalidJSON = errors.New("masker: input is not a single valid JSON value")
 
-// maskTree 遞迴處理 MaskMap 與 MaskJSON 的值；超過深度上限的部分整個換成遮罩字元。
-func (m *MaskerMarshaler) maskTree(v any, rules []KeyRule, depth int) any {
-	hidden := strings.Repeat(m.maskChar, 4)
-	switch v := v.(type) {
-	case map[string]any:
-		if v == nil {
-			return v
-		}
-		if depth >= m.depthLimit() {
-			return hidden
-		}
-		out := make(map[string]any, len(v))
-		for key, val := range v {
+// keyWalker 走訪 MaskMap 與 MaskJSON 的值。超過深度上限的部分整個換成遮罩字元；
+// 碰到上限後，之後遇到的 map 與 slice 也一律換掉，避免循環加分支造成指數成長。
+type keyWalker struct {
+	m     *MaskerMarshaler
+	rules []KeyRule
+	depth int
+	cut   bool
+}
+
+func (w *keyWalker) value(v any) any {
+	object, isMap := v.(map[string]any)
+	list, _ := v.([]any)
+	if object == nil && list == nil {
+		return v
+	}
+	if w.cut || w.depth >= w.m.depthLimit() {
+		w.cut = true
+		return w.hidden()
+	}
+	w.depth++
+	defer func() { w.depth-- }()
+	if isMap {
+		out := make(map[string]any, len(object))
+		for key, val := range object {
 			s, isString := val.(string)
-			if masked, ok := m.MaskKey(key, s, rules...); !ok {
-				out[key] = m.maskTree(val, rules, depth+1)
+			if masked, ok := w.m.MaskKey(key, s, w.rules...); !ok {
+				out[key] = w.value(val)
 			} else if isString {
 				out[key] = masked
 			} else {
-				out[key] = hidden
+				out[key] = w.hidden()
 			}
 		}
 		return out
-	case []any:
-		if v == nil {
-			return v
-		}
-		if depth >= m.depthLimit() {
-			return hidden
-		}
-		out := make([]any, len(v))
-		for i, val := range v {
-			out[i] = m.maskTree(val, rules, depth+1)
-		}
-		return out
 	}
-	return v
+	out := make([]any, len(list))
+	for i, val := range list {
+		out[i] = w.value(val)
+	}
+	return out
 }
+
+func (w *keyWalker) hidden() string { return strings.Repeat(w.m.maskChar, 4) }

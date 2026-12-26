@@ -551,7 +551,7 @@ r.Use(ginmasker.Middleware(
 
 `Struct()` caches type metadata on first call via `sync.Map`, so repeated calls on the same struct type skip reflection overhead. Benchmarks show ≥ 50% improvement on subsequent calls.
 
-`Format()` avoids allocating a new struct entirely — it writes masked output directly to a buffer, making it the better choice for log-only use cases. `AppendFormat()` writes to your own buffer and does not allocate when you pass a struct pointer with built-in tags.
+`Format()` avoids allocating a new struct entirely — it writes masked output directly to a buffer, making it the better choice for log-only use cases. `AppendFormat()` writes to your own buffer and does not allocate for a struct pointer with masked string fields (exceptions: [docs/api.md](docs/api.md#methods)).
 
 ## Migration from v2
 

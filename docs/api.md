@@ -27,7 +27,7 @@ Creates an instance with all built-in maskers registered. `DefaultMaskerMarshale
 |--------|-----------|-------------|
 | `Struct` | `(s interface{}) (interface{}, error)` | Masks a struct or struct pointer by its `mask` tags and returns a pointer to a masked copy. The input is not modified. A tag works on strings and `[]byte` at any depth of pointers, slices, arrays, map values and interfaces. |
 | `Format` | `(s interface{}) string` | Deterministic masked string of `s` (Go `%v` style, `&{...}` for pointers, `<nil>` for nil pointers) without allocating a masked struct. Same masking as `Struct`; a slice or map passed directly is masked too. An invalid tag prints mask characters, never the raw value. Never panics; nil input returns `""`. |
-| `AppendFormat` | `(dst []byte, s interface{}) []byte` | Appends the `Format` text to `dst`. With a reused buffer, a struct pointer and built-in tags it does not allocate. |
+| `AppendFormat` | `(dst []byte, s interface{}) []byte` | Appends the `Format` text to `dst`. It does not allocate for a struct pointer with string fields and a large enough buffer, except with the `url`, `abuse` and custom tags. `[]byte` fields and maps also allocate. |
 | `Marshal` | `(t MaskerType, value string) (string, error)` | Masks one value by masker type; error if the type is not registered. |
 | `MustMarshal` | `(t MaskerType, value string) string` | Like `Marshal`, but panics if the type is not registered. |
 | `AppendMask` | `(dst []byte, t MaskerType, value string) ([]byte, error)` | Like `Marshal`, but appends to `dst`. On error it returns `dst` unchanged. |
@@ -97,7 +97,8 @@ fmt.Println(string(out), err) // {"page":1,"token":"****","userPhone":"0987***32
 - The first matching rule wins.
 - A matching string is masked by the rule. Any other matching value, including a whole object or array, becomes 4 mask characters.
 - Without a match, `MaskMap` looks inside `map[string]any` and `[]any` only. Other types, such as `map[string]string` or a struct, stay as they are.
-- `MaskJSON` sorts object keys and keeps numbers as written. Its error never contains the input.
+- `MaskJSON` sorts object keys, keeps numbers as written and escapes `<`, `>` and `&` like `encoding/json`. Its error never contains the input.
+- Levels below the depth limit (1000, see `WithMaxDepth`) become 4 mask characters. This also stops cyclic maps. `MaskJSON` returns an error above 10,000 levels.
 - Matching by name is a guess: it masks too much (`phone_count`) and misses keys that no rule names. Prefer struct tags or `Sensitive[T]` when you can change the code.
 
 ## Convenience functions
@@ -139,7 +140,7 @@ type AppendMasker interface {
 }
 ```
 
-Built-in implementations: `NoneMasker`, `PasswordMasker`, `NameMasker`, `AddressMasker`, `EmailMasker`, `MobileMasker`, `TelephoneMasker`, `IDMasker`, `CreditMasker`, `URLMasker`, `AbuseMasker`, `AllMasker`.
+Built-in maskers: `NoneMasker`, `PasswordMasker`, `NameMasker`, `AddressMasker`, `EmailMasker`, `MobileMasker`, `TelephoneMasker`, `IDMasker`, `CreditMasker`, `URLMasker`, `AbuseMasker`, `AllMasker`. All of them except `NoneMasker`, `URLMasker` and `AbuseMasker` also implement `AppendMasker`.
 
 ## MaskerType constants
 

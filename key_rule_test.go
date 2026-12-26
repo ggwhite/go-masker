@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 var testRules = []KeyRule{
@@ -114,6 +115,39 @@ func TestMaskJSONErrorsHideContent(t *testing.T) {
 		for _, part := range []string{"0987", "secret", "ecret", "Z", "'"} {
 			if strings.Contains(err.Error(), part) {
 				t.Errorf("error for %q shows the input: %v", in, err)
+			}
+		}
+	}
+}
+
+// TestMaskMapBranchingCycle：循環加上分支時，碰到深度上限後必須整個停下，否則時間隨深度指數成長。
+func TestMaskMapBranchingCycle(t *testing.T) {
+	in := map[string]any{"token": "secret"}
+	in["self"] = in
+	in["list"] = []any{in, in}
+	done := make(chan map[string]any, 1)
+	go func() { done <- NewMaskerMarshaler(WithMaxDepth(60)).MaskMap(in, testRules...) }()
+	select {
+	case out := <-done:
+		if out["token"] != "******" {
+			t.Errorf("token = %v", out["token"])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("MaskMap did not finish")
+	}
+}
+
+// TestFailClosedTelSeparatorsOnly：清理後變空的電話仍算不符合格式，不得當成空字串。
+func TestFailClosedTelSeparatorsOnly(t *testing.T) {
+	for _, c := range []rune{'*', '○'} {
+		m := NewMaskerMarshaler(WithFailClosed(), WithMaskChar(c))
+		for _, tag := range []MaskerType{TypeTel, "tel-2-8"} {
+			want := strings.Repeat(string(c), 2)
+			if got, _ := m.Marshal(tag, " -"); got != want {
+				t.Errorf("Marshal(%s) = %q, want %q", tag, got, want)
+			}
+			if got, _ := m.Marshal(tag, ""); got != "" {
+				t.Errorf("Marshal(%s, empty) = %q", tag, got)
 			}
 		}
 	}
