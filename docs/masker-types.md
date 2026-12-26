@@ -114,7 +114,7 @@ These control recursion, not masking logic:
 
 | Tag | Behavior |
 |-----|----------|
-| `struct` | Recursively masks nested struct or pointer-to-struct |
+| `struct` | Recursively masks nested structs, through pointers, slices, arrays, map values and interfaces |
 | `mapstruct` | Recursively masks map values (supports nested maps, structs, ptrs, slices) |
 
 ### mapstruct rules
@@ -124,7 +124,37 @@ These control recursion, not masking logic:
 - Recurses through map → struct → ptr → slice combinations
 - Leaf scalars without mask tags kept as-is
 - nil values preserved
-- No cycle detection
+- Cyclic data stops at the depth limit (`WithMaxDepth`)
+
+`mask:"struct"` directly on a string, or on a pointer or interface that does not hold a struct, makes `Struct` return an error.
+
+## Where a tag applies
+
+A masking tag (`mobile`, `mid-3-3`, ...) masks every string or `[]byte` it finds below the field:
+
+| Field type | Result |
+|---|---|
+| `string`, `*string`, `[]string`, `[N]string`, `map[K]string`, `[]*string`, named string types | each string is masked; map keys are not |
+| `[]byte` | masked as text. A `json.RawMessage` is no longer valid JSON afterwards |
+| `interface{}` | masks the string, slice or map inside |
+| `Sensitive[T]` | copied; it already masks itself |
+| numbers, `bool`, structs such as `time.Time` | **not masked**; copied as they are. `Validate` reports them, `WithFailClosed` replaces them with the zero value |
+
+## Fail-closed mode
+
+By default a value that is too short or badly formatted is still partly shown: `id` turns `A1234` into `A1234****`. With `NewMaskerMarshaler(WithFailClosed())` such values are masked completely:
+
+| Tag | Masked completely when |
+|---|---|
+| `id` | shorter than 10 characters |
+| `mobile` | shorter than 7 characters |
+| `credit` | not 13-19 digits (so `4111-1111-1111-1111` is fully masked) |
+| `tel`, `tel-...` | the length does not match |
+| `email` | no `@`, or 3 characters or fewer before it |
+| `url` | it cannot be parsed, or is a DSN such as `user:pw@tcp(host)/db` |
+| `mid-F-E`, `mobile-F-E`, `id-F-E` | `F+E` covers the whole value |
+
+Other tags behave the same in both modes. Custom maskers are never overridden.
 
 ## name masker edge cases
 

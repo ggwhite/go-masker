@@ -20,6 +20,10 @@ Core files:
 |------|----------|
 | `masker.go` | `Masker` interface, `MaskerType` constants (`TypeXxx`), `MaskerMarshaler` (`Struct`, `Marshal`, `MustMarshal`, `Register`, `Unregister`, `Get`, `List`), `NewMaskerMarshaler(opts ...Option)`, `DefaultMaskerMarshaler` |
 | `format.go` | `MaskerMarshaler.Format` — masked string without building a masked struct |
+| `copy.go` | `copier` — walks a value and writes the masked copy; the core of `Struct` |
+| `kinds.go` | which types a tag can mask, shape errors, depth limit (`WithMaxDepth`, `ErrMaxDepth`); shared by both walkers and `Validate` |
+| `validate.go` | `Validate` — reports tags that cannot mask |
+| `fail_closed.go` | `WithFailClosed` and the shape each built-in masker expects |
 | `type_cache.go` | Per-type field metadata cache used by `Struct` / `Format` |
 | `generic.go` | `AllMasker` and the dynamic tags (`first-N`, `last-N`, `mobile-`, `id-`, `mid-`, `tel-`) via `parseGenericMask()` |
 | `convenience.go` | Package-level one-value functions (`Mask`, `Mobile`, `Email`, ...) backed by `DefaultMaskerMarshaler` |
@@ -43,7 +47,7 @@ Each built-in masker has its own file (full behavior and examples: `docs/masker-
 | `abuse.go` | `abuse` | trie-based dictionary word masking; empty dictionary returns text unchanged |
 | `generic.go` | `all` | replaces every char |
 
-Integrations are separate Go sub-modules (own `go.mod` with `replace => ../`), so the core module keeps zero external dependencies:
+Integrations are separate Go sub-modules (own `go.mod`), so the core module keeps zero external dependencies. They require a **published** core version and have no `replace`, so their tests do not use the core in this repo. Test both together with a temporary `go.work` outside the repo:
 
 | Dir | Module |
 |-----|--------|

@@ -318,6 +318,7 @@ Use `mask:"mapstruct"` on map fields to recursively mask map values:
 - Map keys are never masked; only values are processed
 - `nil` values are preserved (`nil` map, `nil` pointer, `nil` slice)
 - Leaf values without mask tags are kept as-is
+- `mask:"struct"` on a map does the same
 
 ```go
 type Item struct {
@@ -357,6 +358,27 @@ masked, _ := m.Struct(Payload{
 // PtrSlices[2]        => nil
 // Nested[1]["group"][10][0].ID => C32345****
 ```
+
+## Catch Mistakes: Validate and Fail-Closed
+
+A typo in a tag, or a tag on a number, would leave the field unmasked. Check your types in a unit test:
+
+```go
+func TestMaskTags(t *testing.T) {
+    if err := masker.Validate[Order](); err != nil {
+        t.Fatal(err) // Order.Card: mask:"credit" cannot mask a value of type int64
+    }
+}
+```
+
+Values that are too short or badly formatted are partly shown by default. `WithFailClosed` masks them completely:
+
+```go
+masker.NewMaskerMarshaler().MustMarshal(masker.TypeID, "A1234")                        // A1234****
+masker.NewMaskerMarshaler(masker.WithFailClosed()).MustMarshal(masker.TypeID, "A1234") // *****
+```
+
+Cyclic data is safe: `Struct` returns `ErrMaxDepth` and `Format` prints `<max-depth>` (limit 1000, see `WithMaxDepth`).
 
 ## Custom Mask Character
 

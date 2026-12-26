@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### 安全修正（輸出會改變，只影響原本外洩的情況）
+
+- **tag 對所有型別生效** — `*string`、`map[K]string`、`[N]string`、`[]byte`、`[]*string`、巢狀 slice、`interface{}` 內的 slice／map 原本忽略 tag 並輸出原值，現在會遮罩；`mask:"struct"` 放在 map、array、巢狀 slice 上也會遮罩內層 struct
+- **未知 tag 不再靜默** — 上述型別帶打錯的 tag 時，`Struct` 回 error、`Format` 全遮（與 `string` 欄位一致）
+- **`Format` 不再印出原值** — `Sensitive[T]` 欄位、`mapstruct` 內層 tag 打錯、`mask:"struct"` 放錯型別、直接傳入 slice／map（`m.Format([]User{…})`）
+- **`Sensitive[T]` 隱藏原值** — `%d` 等任何 fmt verb、未匯出欄位、以 reflection 列印的工具都看不到原值；`Scan` 與 `UnmarshalJSON` 的 error 不再含原值，也不再包裝 `encoding/json` 的 error
+- **`Struct` 保留 `Sensitive[T]`** — 在 `mask:"struct"`／`mapstruct` 之下原本會被清空
+
+### Bug Fixes
+
+- 循環資料不再造成 stack overflow：`Struct` 回傳 `ErrMaxDepth`，`Format` 輸出 `<max-depth>`。預設上限 1000 層，超過的非循環資料需以 `WithMaxDepth` 調高
+- `[]Phone` 這類具名 string 的 slice、`fmt.Stringer` 欄位裝具名 string，帶 tag 時不再 panic
+- `Format` 對 `interface{}` 內的 string 輸出遮罩值，不再是 `<nil>`
+- `Register(t, nil)` 立即 panic 並指出 tag，不再等到 `Marshal` 才發生 nil pointer panic
+
+### Features
+
+- **`Validate`** — `masker.Validate[T]()` 在單元測試中找出打錯的 tag、放在數值上的 tag、漏寫的 `mask:"struct"`
+- **`WithFailClosed()`** — 值太短或格式不符時全遮，無法遮罩的值回 zero value；預設關閉
+- **`WithMaxDepth(n)`** — 調整走訪深度上限
+
 ## [3.3.0] - 2026-07-07
 
 ### Features

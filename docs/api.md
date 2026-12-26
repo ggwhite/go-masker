@@ -18,30 +18,61 @@ Creates an instance with all built-in maskers registered. `DefaultMaskerMarshale
 | Option | Description |
 |--------|-------------|
 | `WithMaskChar(c rune)` | Mask character for maskers created by this marshaler (default `'*'`). Does not affect `DefaultMaskerMarshaler`. `URLMasker` (fixed `xxxxx` password) and `NoneMasker` ignore it. |
+| `WithFailClosed()` | Off by default. A value that does not have the shape its masker expects is masked completely instead of partly shown. A tagged value that cannot be masked (number, `time.Time`, ...) becomes its zero value. See [Fail-closed mode](masker-types.md#fail-closed-mode). |
+| `WithMaxDepth(n int)` | How many pointer / map / slice / interface levels `Struct` and `Format` follow (default 1000). Beyond it `Struct` returns `ErrMaxDepth` and `Format` prints `<max-depth>`. `n <= 0` is ignored. |
 
 ### Methods
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `Struct` | `(s interface{}) (interface{}, error)` | Masks a struct or struct pointer by its `mask` tags and returns a pointer to a masked copy. The input is not modified. |
-| `Format` | `(s interface{}) string` | Deterministic masked string of `s` (Go `%v` style, `&{...}` for pointers, `<nil>` for nil pointers) without allocating a masked struct. Same masking as `Struct`. Never panics; nil input returns `""`. |
+| `Struct` | `(s interface{}) (interface{}, error)` | Masks a struct or struct pointer by its `mask` tags and returns a pointer to a masked copy. The input is not modified. A tag works on strings and `[]byte` at any depth of pointers, slices, arrays, map values and interfaces. |
+| `Format` | `(s interface{}) string` | Deterministic masked string of `s` (Go `%v` style, `&{...}` for pointers, `<nil>` for nil pointers) without allocating a masked struct. Same masking as `Struct`; a slice or map passed directly is masked too. An invalid tag prints mask characters, never the raw value. Never panics; nil input returns `""`. |
 | `Marshal` | `(t MaskerType, value string) (string, error)` | Masks one value by masker type; error if the type is not registered. |
 | `MustMarshal` | `(t MaskerType, value string) string` | Like `Marshal`, but panics if the type is not registered. |
-| `Register` | `(t MaskerType, masker Masker)` | Adds or overrides a masker. |
+| `Validate` | `(v interface{}) error` | Reports every field of the type that looks masked but is not. See below. |
+| `Register` | `(t MaskerType, masker Masker)` | Adds or overrides a masker. Panics if `masker` is nil. |
 | `Unregister` | `(t MaskerType)` | Removes a masker. |
 | `Get` | `(t MaskerType) (Masker, error)` | Returns a registered masker. |
 | `List` | `() []MaskerType` | Lists registered masker types. |
 
 All exported methods are safe for concurrent use.
 
-Limitation: `Struct` does not detect cycles; a self-referencing type under `mask:"struct"` or `mask:"mapstruct"` can recurse forever.
+Cyclic data stops at the depth limit: check the `Struct` error with `errors.Is(err, masker.ErrMaxDepth)`.
+
+### Validate
+
+```go
+func Validate[T any]() error                             // uses DefaultMaskerMarshaler
+func (m *MaskerMarshaler) Validate(v interface{}) error  // struct, struct pointer or reflect.Type
+```
+
+Checks the type, not a value, so one unit test covers a whole type tree:
+
+```go
+type Buyer struct {
+    Phone string `mask:"mobile"`
+}
+
+type Order struct {
+    Buyer Buyer                // forgot mask:"struct"
+    Card  int64 `mask:"credit"` // a number cannot be masked
+    Email string `mask:"emial"` // typo
+}
+
+fmt.Println(masker.Validate[Order]())
+// Order.Buyer: type main.Buyer has mask tags, but the field has no mask:"struct" tag
+// Order.Card: mask:"credit" cannot mask a value of type int64
+// Order.Email: masker emial not found
+```
+
+It also reports malformed dynamic tags, tags on unexported fields, and structural tags with no struct inside. It cannot see what an interface field will hold.
 
 ## Convenience functions
 
 Single-value helpers backed by `DefaultMaskerMarshaler`:
 
 ```go
-func Mask(t MaskerType, value string) string // unknown type returns value unchanged; supports first-N / last-N
+func Mask(t MaskerType, value string) string // unknown type returns value unchanged (fully masked if DefaultMaskerMarshaler is fail-closed); supports dynamic tags
 func None(value string) string
 func Password(value string) string
 func Name(value string) string
@@ -93,7 +124,7 @@ Dynamic tags (`first-N`, `last-N`, `mobile-`, `id-`, `mid-`, `tel-`) are describ
 
 ## Sensitive[T]
 
-A generic wrapper that masks on every automatic output path. The raw value is only available through `Reveal`.
+A generic wrapper that masks on every automatic output path. The raw value is only available through `Reveal` and the database `Value`. It is held in a closure, so printers that use reflection cannot reach it, even from an unexported field.
 
 ```go
 func NewSensitive[T any](raw T, maskFn func(T) string, opts ...SensitiveOption) Sensitive[T]
@@ -111,12 +142,12 @@ func NewURL(v string, opts ...SensitiveOption) Sensitive[string]
 
 | Method | Output |
 |--------|--------|
-| `String`, `GoString` | masked value (`fmt`, `%v`, `%#v`) |
+| `String`, `GoString`, `Format` | masked value for every `fmt` verb |
 | `MarshalJSON`, `MarshalText` | masked value |
 | `LogValue` | masked value (`log/slog`) |
 | `Reveal() T` | raw value — the only way out |
 | `Equal(other) bool` | compares raw values |
-| `UnmarshalJSON` | stores the raw value and recomputes the mask |
+| `UnmarshalJSON` | stores the raw value and recomputes the mask; errors never contain the value |
 | `Value() (driver.Value, error)` | raw value for `database/sql` writes |
 | `Scan(src any) error` | reads a DB value; `NULL` gives the zero value; an unbound zero-value receiver keeps the mask empty instead of leaking the raw value |
 
