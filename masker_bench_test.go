@@ -181,3 +181,33 @@ func BenchmarkStructForFormat(b *testing.B) {
 		_, _ = m.Struct(in)
 	}
 }
+
+// BenchmarkAppendFormat 量測重複使用緩衝、以 pointer 傳入時的開銷，fixture 與 BenchmarkFormat 相同。
+func BenchmarkAppendFormat(b *testing.B) {
+	m := NewMaskerMarshaler()
+	in := benchFmtFixture()
+	buf := m.AppendFormat(nil, &in)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buf = m.AppendFormat(buf[:0], &in)
+	}
+}
+
+// BenchmarkMarshal 與 BenchmarkAppendMask 量測單一值。
+func BenchmarkMarshal(b *testing.B) {
+	m := NewMaskerMarshaler()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _ = m.Marshal(TypeMobile, "0987654321")
+	}
+}
+
+func BenchmarkAppendMask(b *testing.B) {
+	m := NewMaskerMarshaler()
+	buf := make([]byte, 0, 64)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		buf, _ = m.AppendMask(buf[:0], TypeMobile, "0987654321")
+	}
+}
