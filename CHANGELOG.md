@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [slogfield/v0.2.0] - 2026-12-26
+
+- 改用 core v3.5.0，只安裝 slogfield 的專案也會取得 v3.4.0 的外洩修正。slogfield 本身的 API 不變
+
 ## [zapfield/v0.2.0、ginmasker/v0.2.0] - 2026-12-26
 
 兩者都改用 core v3.5.0。
